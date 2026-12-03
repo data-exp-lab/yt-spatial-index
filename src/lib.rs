@@ -8,6 +8,10 @@
 //! particles) and, for SPH types, a *kernel* set (cells its kernels reach).
 //! Positions arrive normalized to [0, 1).
 
+use crate::coarsen::coarsen_units;
+use crate::format::{take, take_f64_le, take_u32_le, take_u64_le};
+use crate::kernel::{kernel_bitmap, NOWRAP, WRAP};
+use crate::morton::{cell, insert_intervals, morton};
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -18,203 +22,10 @@ use std::collections::BTreeMap;
 
 type Unit = (u32, u8); // (chunk, ptype)
 
-// ------------------------------------------------------------------ Morton
-
-#[inline]
-fn spread(v: u64) -> u64 {
-    let mut v = v & 0x1F_FFFF;
-    v = (v | (v << 32)) & 0x1F00000000FFFF;
-    v = (v | (v << 16)) & 0x1F0000FF0000FF;
-    v = (v | (v << 8)) & 0x100F00F00F00F00F;
-    v = (v | (v << 4)) & 0x10C30C30C30C30C3;
-    v = (v | (v << 2)) & 0x1249249249249249;
-    v
-}
-
-#[inline]
-fn morton(x: u64, y: u64, z: u64) -> u64 {
-    (spread(x) << 2) | (spread(y) << 1) | spread(z)
-}
-
-#[inline]
-fn cell(p: f64, level: u32) -> u64 {
-    let n = 1u64 << level;
-    let c = (p * n as f64).floor();
-    if c < 0.0 {
-        0
-    } else if c >= n as f64 {
-        n - 1
-    } else {
-        c as u64
-    }
-}
-
-fn take<'a>(rest: &mut &'a [u8], n: usize) -> PyResult<&'a [u8]> {
-    // Split off bytes from the front of a buffer, error if it's too short, and manage it mutably so
-    // we can read stuff one bit at a time.
-    // This gets used in our serialization.  I'm not 100% sure about the various lifetimes, but I
-    // think this is accurate for how it's supposed to manage the existence of the various objects.
-    let (head, tail) = rest
-        .split_at_checked(n)
-        .ok_or_else(|| PyValueError::new_err("truncated index"))?;
-    *rest = tail;
-    Ok(head)
-}
-
-fn take_u32_le(rest: &mut &[u8]) -> PyResult<u32> {
-    Ok(u32::from_le_bytes(take(rest, 4)?.try_into().unwrap()))
-}
-
-fn take_u64_le(rest: &mut &[u8]) -> PyResult<u64> {
-    Ok(u64::from_le_bytes(take(rest, 8)?.try_into().unwrap()))
-}
-
-fn take_f64_le(rest: &mut &[u8]) -> PyResult<f64> {
-    Ok(f64::from_le_bytes(take(rest, 8)?.try_into().unwrap()))
-}
-
-/// Merge half-open intervals and insert them into a bitmap. This takes a range (like Python's
-/// range) that is [start, end). This helps for situations like having adjacent cells inserted in a
-/// single call, so that we can hit the bitmap itself a minimal number of times.
-fn insert_intervals(b: &mut RoaringBitmap, mut iv: Vec<(u64, u64)>) {
-    if iv.is_empty() {
-        return;
-    }
-    iv.par_sort_unstable();
-    let (mut a, mut z) = iv[0];
-    for &(lo, hi) in &iv[1..] {
-        if lo <= z {
-            z = z.max(hi);
-        } else {
-            b.insert_range(a as u32..=(z - 1) as u32);
-            a = lo;
-            z = hi;
-        }
-    }
-    b.insert_range(a as u32..=(z - 1) as u32);
-}
-
-/// Aligned-block cover of one kernel cube [p-r, p+r] (periodic): pushes the Morton codes of the
-/// covering cells at level l into `codes[l]`. Level: the cube is at most one cell wide at level
-/// l0, then go `extra` levels finer, capped at `gmax`.
-/// This largely follows the convention and method used in yt, where we apply shifts individually
-/// to the three spatial axes.  Note that it's also using NAN as a guard.
-fn kernel_cells(
-    p: [f64; 3],
-    r: f64,
-    n: u32,
-    gmax: u32,
-    extra: u32,
-    codes: &mut [Vec<u32>],
-    periodic: [bool; 3],
-) {
-    let w = (2.0 * r).max(1e-300);
-    let l0 = (-w.log2()).floor() as i64 + extra as i64;
-    let l = l0.clamp(0, gmax.min(n) as i64) as u32;
-    let out = &mut codes[l as usize];
-    let nc = 1u64 << l;
-    let top = 1.0 - f64::EPSILON;
-    let mut shifts: [&[f64]; 3] = [NOWRAP; 3];
-    for ax in 0..3 {
-        if !periodic[ax] {
-            continue;
-        }
-        if p[ax] - r < 0.0 {
-            shifts[ax] = LEFTWRAP;
-        } else if p[ax] + r >= 1.0 {
-            shifts[ax] = RIGHTWRAP;
-        }
-    }
-    for sx in shifts[0] {
-        for sy in shifts[1] {
-            for sz in shifts[2] {
-                let q = [p[0] + sx, p[1] + sy, p[2] + sz];
-                let mut a = [0u64; 3];
-                let mut b = [0u64; 3];
-                let mut ok = true;
-                for ax in 0..3 {
-                    let lo = q[ax] - r;
-                    let hi = q[ax] + r;
-                    if hi < 0.0 || lo >= 1.0 {
-                        ok = false;
-                        break;
-                    }
-                    a[ax] = cell(lo.clamp(0.0, top), l).min(nc - 1);
-                    b[ax] = cell(hi.clamp(0.0, top), l).min(nc - 1);
-                }
-                if !ok {
-                    continue;
-                }
-                for x in a[0]..=b[0] {
-                    for y in a[1]..=b[1] {
-                        for z in a[2]..=b[2] {
-                            out.push(morton(x, y, z) as u32);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Kernel cover of many particles as one bitmap at order n. Cells are
-/// collected per level in batches, deduplicated into one bitmap per level
-/// (memory ~ distinct cells, not particles x cells), merged in parallel, then
-/// expanded to key ranges once, skipping cells inside a coarser cell.
-fn kernel_bitmap(
-    pts: &[[f64; 3]],
-    h: &[f64],
-    n: u32,
-    gmax: u32,
-    extra: u32,
-    periodic: [bool; 3],
-) -> RoaringBitmap {
-    let nl = gmax.min(n) as usize + 1;
-    let empty = || vec![RoaringBitmap::new(); nl];
-    let levels: Vec<RoaringBitmap> = pts
-        .par_chunks(1 << 14)
-        .zip(h.par_chunks(1 << 14))
-        .map(|(pc, hc)| {
-            let mut codes: Vec<Vec<u32>> = vec![Vec::new(); nl];
-            for (p, &r) in pc.iter().zip(hc) {
-                kernel_cells(*p, r, n, gmax, extra, &mut codes, periodic);
-            }
-            codes
-                .into_iter()
-                .map(|mut v| {
-                    v.sort_unstable();
-                    v.dedup();
-                    RoaringBitmap::from_sorted_iter(v).unwrap()
-                })
-                .collect::<Vec<_>>()
-        })
-        .reduce(empty, |mut a, b| {
-            for (x, y) in a.iter_mut().zip(b) {
-                *x |= y;
-            }
-            a
-        });
-    let mut iv: Vec<(u64, u64)> = Vec::new();
-    for (l, bm) in levels.iter().enumerate() {
-        let sh = 3 * (n as usize - l);
-        for c in bm.iter() {
-            let mut a = c;
-            let covered = (0..l).rev().any(|k| {
-                a >>= 3;
-                levels[k].contains(a)
-            });
-            if !covered {
-                iv.push(((c as u64) << sh, ((c as u64) + 1) << sh));
-            }
-        }
-    }
-    let mut out = RoaringBitmap::new();
-    insert_intervals(&mut out, iv);
-    out.optimize();
-    out
-}
-
-// ------------------------------------------------------------------ selectors
+mod coarsen;
+mod format;
+mod kernel;
+mod morton;
 
 enum Sel {
     Sphere {
@@ -227,11 +38,6 @@ enum Sel {
         hi: [f64; 3],
     },
 }
-
-const WRAP: &[f64] = &[-1.0, 0.0, 1.0];
-const NOWRAP: &[f64] = &[0.0];
-const LEFTWRAP: &[f64] = &[0.0, 1.0];
-const RIGHTWRAP: &[f64] = &[0.0, -1.0];
 
 impl Sel {
     /// (inside, outside) for node box [lo, hi].
@@ -326,8 +132,6 @@ fn selector_bitmap(sel: &Sel, n: u32, budget: usize) -> RoaringBitmap {
     b.optimize();
     b
 }
-
-// ------------------------------------------------------------------ index
 
 #[pyclass]
 struct Index {
@@ -444,87 +248,7 @@ impl Index {
         let n = self.order;
         let lmin = lmin.min(n);
         let prim = std::mem::take(&mut self.prim);
-        let out = py.allow_threads(move || {
-            let mut by_type: BTreeMap<u8, Vec<(Unit, RoaringBitmap)>> = BTreeMap::new();
-            for (u, b) in prim {
-                by_type.entry(u.1).or_default().push((u, b));
-            }
-            let mut out = BTreeMap::new();
-            for (_, units) in by_type {
-                let levels: Vec<u32> = (lmin..=n).collect();
-                let pref: Vec<Vec<RoaringBitmap>> = units
-                    .par_iter()
-                    .map(|(_, b)| {
-                        levels
-                            .iter()
-                            .map(|&l| {
-                                let sh = 3 * (n - l);
-                                let mut v: Vec<u32> = b.iter().map(|k| k >> sh).collect();
-                                v.dedup();
-                                RoaringBitmap::from_sorted_iter(v).unwrap()
-                            })
-                            .collect()
-                    })
-                    .collect();
-                let excl: Vec<RoaringBitmap> = (0..levels.len())
-                    .into_par_iter()
-                    .map(|li| {
-                        let mut once = RoaringBitmap::new();
-                        let mut twice = RoaringBitmap::new();
-                        for p in &pref {
-                            let x = &p[li];
-                            twice |= &once & x;
-                            once |= x;
-                        }
-                        once - twice
-                    })
-                    .collect();
-                let res: Vec<(Unit, RoaringBitmap)> = units
-                    .par_iter()
-                    .zip(pref.par_iter())
-                    .map(|((u, b), p)| {
-                        let mut r = b - &excl[levels.len() - 1]; // non-exclusive keys stay as points
-                        let mut iv = Vec::new();
-                        let mut prev: Option<RoaringBitmap> = None; // prefixes already emitted coarser
-                        for (li, &l) in levels.iter().enumerate() {
-                            let mut e = &p[li] & &excl[li];
-                            if min_fill > 0.0 && l < n {
-                                let lf = (l + 2).min(n);
-                                let fi = (lf - lmin) as usize;
-                                let kids = 1u64 << (3 * (lf - l));
-                                let child = &p[fi];
-                                e = e
-                                    .iter()
-                                    .filter(|&q| {
-                                        let a = (q as u64) << (3 * (lf - l));
-                                        child.range_cardinality(a as u32..=(a + kids - 1) as u32)
-                                            as f64
-                                            >= min_fill * kids as f64
-                                    })
-                                    .collect();
-                            }
-                            let sh = 3 * (n - l);
-                            let mut used = RoaringBitmap::new();
-                            for q in e.iter() {
-                                used.insert(q);
-                                if prev.as_ref().is_some_and(|pv| pv.contains(q >> 3)) {
-                                    continue;
-                                }
-                                let q = q as u64;
-                                iv.push((q << sh, (q + 1) << sh));
-                            }
-                            prev = Some(used);
-                        }
-                        insert_intervals(&mut r, iv);
-                        r.optimize();
-                        (*u, r)
-                    })
-                    .collect();
-                out.extend(res);
-            }
-            out
-        });
-        self.prim = out;
+        self.prim = py.allow_threads(move || coarsen_units(prim, n, lmin, min_fill));
     }
 
     /// Select units for a sphere (a=centre, b=[r]) or box (a=lo, b=hi), normalized.
@@ -636,8 +360,8 @@ impl Index {
             .strip_prefix(b"YTSI0002")
             .ok_or_else(|| PyValueError::new_err("not a YTSI0002 index"))?;
         let order = take_u32_le(&mut rest)?;
-        let extra = take_u32_le(&mut rest)?;
         let kernel_order = take_u32_le(&mut rest)?;
+        let extra = take_u32_le(&mut rest)?;
         let left_edge: [f64; 3] = [
             take_f64_le(&mut rest)?,
             take_f64_le(&mut rest)?,
