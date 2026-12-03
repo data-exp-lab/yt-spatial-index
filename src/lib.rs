@@ -90,29 +90,20 @@ fn kernel_cells(
     let out = &mut codes[l as usize];
     let nc = 1u64 << l;
     let top = 1.0 - f64::EPSILON;
-    let mut shifts: [[f64; 2]; 3] = [[0.0, f64::NAN]; 3];
+    let mut shifts: [&[f64]; 3] = [NOWRAP; 3];
     for ax in 0..3 {
         if !periodic[ax] {
             continue;
         }
         if p[ax] - r < 0.0 {
-            shifts[ax][1] = 1.0;
+            shifts[ax] = LEFTWRAP;
         } else if p[ax] + r >= 1.0 {
-            shifts[ax][1] = -1.0;
+            shifts[ax] = RIGHTWRAP;
         }
     }
     for sx in shifts[0] {
-        if sx.is_nan() {
-            continue;
-        }
         for sy in shifts[1] {
-            if sy.is_nan() {
-                continue;
-            }
             for sz in shifts[2] {
-                if sz.is_nan() {
-                    continue;
-                }
                 let q = [p[0] + sx, p[1] + sy, p[2] + sz];
                 let mut a = [0u64; 3];
                 let mut b = [0u64; 3];
@@ -202,12 +193,21 @@ fn kernel_bitmap(
 // ------------------------------------------------------------------ selectors
 
 enum Sel {
-    Sphere { c: [f64; 3], r: f64, periodic: [bool; 3] },
-    Box { lo: [f64; 3], hi: [f64; 3] },
+    Sphere {
+        c: [f64; 3],
+        r: f64,
+        periodic: [bool; 3],
+    },
+    Box {
+        lo: [f64; 3],
+        hi: [f64; 3],
+    },
 }
 
 const WRAP: &[f64] = &[-1.0, 0.0, 1.0];
 const NOWRAP: &[f64] = &[0.0];
+const LEFTWRAP: &[f64] = &[0.0, 1.0];
+const RIGHTWRAP: &[f64] = &[0.0, -1.0];
 
 impl Sel {
     /// (inside, outside) for node box [lo, hi].
@@ -216,7 +216,7 @@ impl Sel {
             Sel::Sphere { c, r, periodic } => {
                 let mut inside = false;
                 let mut outside = true;
-                let sh: [&[f64]; 3] = periodic.map(|p| if p { WRAP } else { NOWRAP } );
+                let sh: [&[f64]; 3] = periodic.map(|p| if p { WRAP } else { NOWRAP });
                 for &sx in sh[0] {
                     for &sy in sh[1] {
                         for &sz in sh[2] {
@@ -310,7 +310,8 @@ struct Index {
     order: u32,
     kernel_order: u32,
     extra: u32,
-    domain: [f64; 3],
+    left_edge: [f64; 3],
+    right_edge: [f64; 3],
     periodic: [bool; 3],
     prim: BTreeMap<Unit, RoaringBitmap>,
     kernel: BTreeMap<Unit, RoaringBitmap>,
@@ -319,12 +320,13 @@ struct Index {
 #[pymethods]
 impl Index {
     #[new]
-    #[pyo3(signature = (order=10, kernel_order=9, extra=1, domain = [1.0, 1.0, 1.0], periodic=[true, true, true]))]
+    #[pyo3(signature = (order=10, kernel_order=9, extra=1, left_edge = [0.0, 0.0, 0.0], right_edge  = [1.0, 1.0, 1.0], periodic=[true, true, true]))]
     fn new(
         order: u32,
         kernel_order: u32,
         extra: u32,
-        domain: [f64; 3],
+        left_edge: [f64; 3],
+        right_edge: [f64; 3],
         periodic: [bool; 3],
     ) -> PyResult<Self> {
         if order > 10 {
@@ -334,7 +336,8 @@ impl Index {
             order,
             kernel_order: kernel_order.min(order),
             extra,
-            domain,
+            left_edge,
+            right_edge,
             periodic,
             prim: BTreeMap::new(),
             kernel: BTreeMap::new(),
@@ -353,7 +356,21 @@ impl Index {
 
     #[getter]
     fn domain(&self) -> (f64, f64, f64) {
-        (self.domain[0], self.domain[1], self.domain[2])
+        (
+            self.right_edge[0] - self.right_edge[0],
+            self.right_edge[1] - self.right_edge[1],
+            self.right_edge[2] - self.right_edge[2],
+        )
+    }
+
+    #[getter]
+    fn left_edge(&self) -> (f64, f64, f64) {
+        (self.left_edge[0], self.left_edge[1], self.left_edge[2])
+    }
+
+    #[getter]
+    fn right_edge(&self) -> (f64, f64, f64) {
+        (self.right_edge[0], self.right_edge[1], self.right_edge[2])
     }
 
     /// Add one unit's particles. pos: (n, 3) float64 normalized to [0, 1).
@@ -495,7 +512,7 @@ impl Index {
         kind: &str,
         a: Vec<f64>,
         b: Vec<f64>,
-        budget: usize
+        budget: usize,
     ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
         let sel = match kind {
             "sphere" => Sel::Sphere {
@@ -567,9 +584,12 @@ impl Index {
         for v in [self.order, self.kernel_order, self.extra] {
             buf.extend_from_slice(&v.to_le_bytes());
         }
-        buf.extend_from_slice(&self.domain[0].to_le_bytes());
-        buf.extend_from_slice(&self.domain[1].to_le_bytes());
-        buf.extend_from_slice(&self.domain[2].to_le_bytes());
+        let _ = self
+            .left_edge
+            .map(|v| buf.extend_from_slice(&v.to_le_bytes()));
+        let _ = self
+            .right_edge
+            .map(|v| buf.extend_from_slice(&v.to_le_bytes()));
         let flags: u32 = (self.periodic[0] as u32)
             | (self.periodic[1] as u32) << 1
             | (self.periodic[2] as u32) << 2;
@@ -593,8 +613,9 @@ impl Index {
         }
         let rd = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
         let rd64 = |o: usize| f64::from_le_bytes(data[o..o + 8].try_into().unwrap());
-        let domain: [f64; 3] = (rd64(20), rd64(28), rd64(36)).into();
-        let flags = rd(44);
+        let left_edge: [f64; 3] = (rd64(20), rd64(28), rd64(36)).into();
+        let right_edge: [f64; 3] = (rd64(44), rd64(52), rd64(60)).into();
+        let flags = rd(68);
         if flags & !0b111 != 0 {
             return Err(PyValueError::new_err("Incorrect periodicity flags."));
         }
@@ -603,7 +624,8 @@ impl Index {
             order: rd(8),
             kernel_order: rd(12),
             extra: rd(16),
-            domain: domain,
+            left_edge: left_edge,
+            right_edge: right_edge,
             periodic: periodic,
             prim: BTreeMap::new(),
             kernel: BTreeMap::new(),
