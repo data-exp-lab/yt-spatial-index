@@ -49,6 +49,30 @@ fn cell(p: f64, level: u32) -> u64 {
     }
 }
 
+fn take<'a>(rest: &mut &'a [u8], n: usize) -> PyResult<&'a [u8]> {
+    // Split off bytes from the front of a buffer, error if it's too short, and manage it mutably so
+    // we can read stuff one bit at a time.
+    // This gets used in our serialization.  I'm not 100% sure about the various lifetimes, but I
+    // think this is accurate for how it's supposed to manage the existence of the various objects.
+    let (head, tail) = rest
+        .split_at_checked(n)
+        .ok_or_else(|| PyValueError::new_err("truncated index"))?;
+    *rest = tail;
+    Ok(head)
+}
+
+fn take_u32_le(rest: &mut &[u8]) -> PyResult<u32> {
+    Ok(u32::from_le_bytes(take(rest, 4)?.try_into().unwrap()))
+}
+
+fn take_u64_le(rest: &mut &[u8]) -> PyResult<u64> {
+    Ok(u64::from_le_bytes(take(rest, 8)?.try_into().unwrap()))
+}
+
+fn take_f64_le(rest: &mut &[u8]) -> PyResult<f64> {
+    Ok(f64::from_le_bytes(take(rest, 8)?.try_into().unwrap()))
+}
+
 /// Merge half-open intervals and insert them into a bitmap. This takes a range (like Python's
 /// range) that is [start, end). This helps for situations like having adjacent cells inserted in a
 /// single call, so that we can hit the bitmap itself a minimal number of times.
@@ -357,9 +381,9 @@ impl Index {
     #[getter]
     fn domain(&self) -> (f64, f64, f64) {
         (
-            self.right_edge[0] - self.right_edge[0],
-            self.right_edge[1] - self.right_edge[1],
-            self.right_edge[2] - self.right_edge[2],
+            self.right_edge[0] - self.left_edge[0],
+            self.right_edge[1] - self.left_edge[1],
+            self.right_edge[2] - self.left_edge[2],
         )
     }
 
@@ -483,7 +507,7 @@ impl Index {
                             let mut used = RoaringBitmap::new();
                             for q in e.iter() {
                                 used.insert(q);
-                                if prev.as_ref().map_or(false, |pv| pv.contains(q >> 3)) {
+                                if prev.as_ref().is_some_and(|pv| pv.contains(q >> 3)) {
                                     continue;
                                 }
                                 let q = q as u64;
@@ -608,42 +632,52 @@ impl Index {
 
     #[staticmethod]
     fn deserialize(data: &[u8]) -> PyResult<Self> {
-        if data.len() < 20 || &data[..8] != b"YTSI0002" {
-            return Err(PyValueError::new_err("not a YTSI0002 index"));
-        }
-        let rd = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
-        let rd64 = |o: usize| f64::from_le_bytes(data[o..o + 8].try_into().unwrap());
-        let left_edge: [f64; 3] = (rd64(20), rd64(28), rd64(36)).into();
-        let right_edge: [f64; 3] = (rd64(44), rd64(52), rd64(60)).into();
-        let flags = rd(68);
+        let mut rest = data
+            .strip_prefix(b"YTSI0002")
+            .ok_or_else(|| PyValueError::new_err("not a YTSI0002 index"))?;
+        let order = take_u32_le(&mut rest)?;
+        let extra = take_u32_le(&mut rest)?;
+        let kernel_order = take_u32_le(&mut rest)?;
+        let left_edge: [f64; 3] = [
+            take_f64_le(&mut rest)?,
+            take_f64_le(&mut rest)?,
+            take_f64_le(&mut rest)?,
+        ];
+        let right_edge: [f64; 3] = [
+            take_f64_le(&mut rest)?,
+            take_f64_le(&mut rest)?,
+            take_f64_le(&mut rest)?,
+        ];
+        let flags = take_u32_le(&mut rest)?;
         if flags & !0b111 != 0 {
             return Err(PyValueError::new_err("Incorrect periodicity flags."));
         }
         let periodic = [flags & 1 != 0, flags & 2 != 0, flags & 4 != 0];
         let mut ix = Index {
-            order: rd(8),
-            kernel_order: rd(12),
-            extra: rd(16),
-            left_edge: left_edge,
-            right_edge: right_edge,
-            periodic: periodic,
+            order,
+            kernel_order,
+            extra,
+            left_edge,
+            right_edge,
+            periodic,
             prim: BTreeMap::new(),
             kernel: BTreeMap::new(),
         };
-        let mut o = 48; // This must be the sum of all the reads we've done so far.
-        while o < data.len() {
-            let chunk = rd(o);
-            let (ptype, kind) = (data[o + 4], data[o + 5]);
-            let len = u64::from_le_bytes(data[o + 6..o + 14].try_into().unwrap()) as usize;
-            o += 14;
-            let b = RoaringBitmap::deserialize_unchecked_from(&data[o..o + len])
+        // This next bit is a clever idiom I wouldn't have come up with.  It's a shrinking cursor,
+        // where we're just reading a bit from at a time.  I guess I'm not 100% sure why ptype and
+        // kind are the types they are, but I suppose that's OK.
+        while !rest.is_empty() {
+            let chunk = take_u32_le(&mut rest)?;
+            let ptype = take(&mut rest, 1)?[0];
+            let kind = take(&mut rest, 1)?[0];
+            let len = take_u64_le(&mut rest)? as usize;
+            let b = RoaringBitmap::deserialize_from(take(&mut rest, len)?)
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
-            o += len;
-            if kind == 0 {
-                ix.prim.insert((chunk, ptype), b);
-            } else {
-                ix.kernel.insert((chunk, ptype), b);
-            }
+            match kind {
+                0 => ix.prim.insert((chunk, ptype), b),
+                1 => ix.kernel.insert((chunk, ptype), b),
+                _ => return Err(PyValueError::new_err("bad unit kind")),
+            };
         }
         Ok(ix)
     }
