@@ -202,9 +202,12 @@ fn kernel_bitmap(
 // ------------------------------------------------------------------ selectors
 
 enum Sel {
-    Sphere { c: [f64; 3], r: f64, periodic: bool },
+    Sphere { c: [f64; 3], r: f64, periodic: [bool; 3] },
     Box { lo: [f64; 3], hi: [f64; 3] },
 }
+
+const WRAP: &[f64] = &[-1.0, 0.0, 1.0];
+const NOWRAP: &[f64] = &[0.0];
 
 impl Sel {
     /// (inside, outside) for node box [lo, hi].
@@ -213,10 +216,10 @@ impl Sel {
             Sel::Sphere { c, r, periodic } => {
                 let mut inside = false;
                 let mut outside = true;
-                let sh: &[f64] = if *periodic { &[-1.0, 0.0, 1.0] } else { &[0.0] };
-                for &sx in sh {
-                    for &sy in sh {
-                        for &sz in sh {
+                let sh: [&[f64]; 3] = periodic.map(|p| if p { WRAP } else { NOWRAP } );
+                for &sx in sh[0] {
+                    for &sy in sh[1] {
+                        for &sz in sh[2] {
                             let cc = [c[0] + sx, c[1] + sy, c[2] + sz];
                             let (mut near, mut far) = (0.0, 0.0);
                             for ax in 0..3 {
@@ -485,21 +488,20 @@ impl Index {
 
     /// Select units for a sphere (a=centre, b=[r]) or box (a=lo, b=hi), normalized.
     /// Returns (dict ptype -> primary chunks, dict ptype -> kernel chunks).
-    #[pyo3(signature = (kind, a, b, budget=65536, periodic=true))]
+    #[pyo3(signature = (kind, a, b, budget=65536))]
     fn select<'py>(
         &self,
         py: Python<'py>,
         kind: &str,
         a: Vec<f64>,
         b: Vec<f64>,
-        budget: usize,
-        periodic: bool,
+        budget: usize
     ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
         let sel = match kind {
             "sphere" => Sel::Sphere {
                 c: [a[0], a[1], a[2]],
                 r: b[0],
-                periodic,
+                periodic: self.periodic,
             },
             "box" => Sel::Box {
                 lo: [a[0], a[1], a[2]],
