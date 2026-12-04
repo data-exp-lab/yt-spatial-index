@@ -1,0 +1,373 @@
+use super::{blob, Rng};
+use crate::error::Error;
+use crate::index::Index;
+use crate::select::Sel;
+
+const BUDGET: usize = 65536;
+const HEADER: usize = 8 + 3 * 4 + 6 * 8 + 4; // magic, orders, edges, flags
+const UNIT_HEADER: usize = 4 + 1 + 1 + 8; // chunk, ptype, kind, len
+
+fn new(periodic: [bool; 3]) -> Index {
+    Index::new(8, 6, 2, [-1.0, -2.0, -3.0], [1.0, 2.0, 3.0], periodic).unwrap()
+}
+
+fn expect_err<T>(r: Result<T, Error>) -> Error {
+    match r {
+        Ok(_) => panic!("expected an error"),
+        Err(e) => e,
+    }
+}
+
+const CENTRES: [[f64; 3]; 4] = [[0.2, 0.2, 0.2], [0.75, 0.25, 0.6], [0.4, 0.8, 0.8], [0.8, 0.7, 0.2]];
+
+/// Four well-separated chunks, each with ptype 0 (no hsml) and ptype 1 (hsml).
+fn built(periodic: [bool; 3]) -> Index {
+    let mut rng = Rng::new(30);
+    let mut ix = new(periodic);
+    for (c, centre) in CENTRES.iter().enumerate() {
+        let dm = blob(&mut rng, *centre, 0.05, 2000);
+        let gas = blob(&mut rng, *centre, 0.05, 2000);
+        let h: Vec<f64> = (0..gas.len()).map(|_| rng.range(0.001, 0.01)).collect();
+        ix.add(c as u32, 0, &dm, None).unwrap();
+        ix.add(c as u32, 1, &gas, Some(&h)).unwrap();
+    }
+    ix
+}
+
+fn sphere(ix: &Index, c: [f64; 3], r: f64) -> Sel {
+    Sel::Sphere { c, r, periodic: ix.periodic }
+}
+
+// ------------------------------------------------------------------ construction
+
+#[test]
+fn new_rejects_order_above_10() {
+    assert!(matches!(
+        expect_err(Index::new(11, 6, 2, [0.0; 3], [1.0; 3], [true; 3])),
+        Error::BadOrder(11)
+    ));
+    assert!(Index::new(10, 10, 2, [0.0; 3], [1.0; 3], [true; 3]).is_ok());
+}
+
+#[test]
+fn new_caps_kernel_order_at_order() {
+    let ix = Index::new(6, 9, 2, [0.0; 3], [1.0; 3], [true; 3]).unwrap();
+    assert_eq!(ix.kernel_order, 6);
+}
+
+#[test]
+fn new_index_is_empty() {
+    let s = new([true; 3]).stats();
+    assert_eq!((s.units_primary, s.units_kernel), (0, 0));
+}
+
+// ------------------------------------------------------------------ add
+
+#[test]
+fn add_rejects_mismatched_hsml_and_adds_nothing() {
+    let mut ix = new([true; 3]);
+    let pts = [[0.1; 3], [0.2; 3], [0.3; 3]];
+    let e = expect_err(ix.add(0, 1, &pts, Some(&[0.01, 0.01])));
+    assert!(matches!(e, Error::HsmlLength { hsml: 2, pos: 3 }), "{e}");
+    assert_eq!(ix.stats().units_primary, 0);
+}
+
+#[test]
+fn add_without_hsml_makes_no_kernel_set() {
+    let mut ix = new([true; 3]);
+    ix.add(0, 0, &[[0.5; 3]], None).unwrap();
+    let s = ix.stats();
+    assert_eq!((s.units_primary, s.units_kernel), (1, 0));
+    assert_eq!(s.card_primary, 1);
+}
+
+#[test]
+fn add_with_hsml_makes_a_kernel_set() {
+    let mut ix = new([true; 3]);
+    ix.add(0, 1, &[[0.5; 3]], Some(&[0.01])).unwrap();
+    let s = ix.stats();
+    assert_eq!((s.units_primary, s.units_kernel), (1, 1));
+    assert!(s.card_kernel >= 1);
+}
+
+#[test]
+fn adding_twice_is_a_union() {
+    let mut rng = Rng::new(31);
+    let a = blob(&mut rng, [0.3; 3], 0.1, 500);
+    let b = blob(&mut rng, [0.6; 3], 0.1, 500);
+    let mut twice = new([true; 3]);
+    twice.add(0, 0, &a, None).unwrap();
+    twice.add(0, 0, &b, None).unwrap();
+    let mut once = new([true; 3]);
+    once.add(0, 0, &[a, b].concat(), None).unwrap();
+    assert_eq!(twice.to_bytes(), once.to_bytes());
+}
+
+#[test]
+fn add_order_does_not_matter() {
+    let mut rng = Rng::new(32);
+    let chunks: Vec<_> = (0..5)
+        .map(|_| {
+            let centre = rng_point(&mut rng);
+            blob(&mut rng, centre, 0.05, 300)
+        })
+        .collect();
+    let mut fwd = new([true; 3]);
+    let mut rev = new([true; 3]);
+    for (c, p) in chunks.iter().enumerate() {
+        fwd.add(c as u32, 0, p, None).unwrap();
+    }
+    for (c, p) in chunks.iter().enumerate().rev() {
+        rev.add(c as u32, 0, p, None).unwrap();
+    }
+    assert_eq!(fwd.to_bytes(), rev.to_bytes());
+}
+
+fn rng_point(rng: &mut Rng) -> [f64; 3] {
+    [rng.range(0.1, 0.9), rng.range(0.1, 0.9), rng.range(0.1, 0.9)]
+}
+
+#[test]
+fn add_empty_is_fine() {
+    let mut ix = new([true; 3]);
+    ix.add(0, 0, &[], None).unwrap();
+    ix.add(0, 1, &[], Some(&[])).unwrap();
+    assert_eq!(ix.stats().card_primary, 0);
+}
+
+// ------------------------------------------------------------------ select
+
+#[test]
+fn small_sphere_selects_only_its_chunk() {
+    let ix = built([true; 3]);
+    for (c, centre) in CENTRES.iter().enumerate() {
+        let (prim, _) = ix.select(&sphere(&ix, *centre, 0.01), BUDGET);
+        assert_eq!(prim.get(&0), Some(&vec![c as u32]), "dm, chunk {c}");
+        assert_eq!(prim.get(&1), Some(&vec![c as u32]), "gas, chunk {c}");
+    }
+}
+
+#[test]
+fn empty_region_selects_nothing() {
+    let ix = built([true; 3]);
+    let (prim, kern) = ix.select(&sphere(&ix, [0.5, 0.5, 0.2], 0.03), BUDGET);
+    assert!(prim.is_empty() && kern.is_empty(), "{prim:?} {kern:?}");
+}
+
+#[test]
+fn whole_domain_selects_everything_sorted() {
+    let ix = built([true; 3]);
+    let (prim, kern) = ix.select(&Sel::Box { lo: [0.0; 3], hi: [1.0; 3] }, BUDGET);
+    assert_eq!(prim[&0], vec![0, 1, 2, 3]);
+    assert_eq!(prim[&1], vec![0, 1, 2, 3]);
+    assert_eq!(kern[&1], vec![0, 1, 2, 3]);
+    assert!(!kern.contains_key(&0), "ptype 0 has no kernels");
+}
+
+#[test]
+fn kernel_reaching_in_is_a_kernel_hit_not_primary() {
+    let mut ix = new([true; 3]);
+    ix.add(5, 1, &[[0.3, 0.5, 0.5]], Some(&[0.1])).unwrap();
+    let (prim, kern) = ix.select(&sphere(&ix, [0.37, 0.5, 0.5], 0.01), BUDGET);
+    assert!(prim.is_empty(), "{prim:?}");
+    assert_eq!(kern.get(&1), Some(&vec![5]));
+}
+
+#[test]
+fn periodic_index_wraps_and_nonperiodic_does_not() {
+    for (periodic, want) in [([true; 3], true), ([false; 3], false)] {
+        let mut ix = new(periodic);
+        ix.add(0, 0, &[[0.01, 0.5, 0.5]], None).unwrap();
+        ix.add(1, 1, &[[0.02, 0.5, 0.5]], Some(&[0.05])).unwrap();
+        let (prim, kern) = ix.select(&sphere(&ix, [0.98, 0.5, 0.5], 0.04), BUDGET);
+        assert_eq!(prim.contains_key(&0), want, "primary, periodic={periodic:?}");
+        assert_eq!(kern.contains_key(&1), want, "kernel, periodic={periodic:?}");
+    }
+}
+
+#[test]
+fn coarsening_only_adds_chunks() {
+    let fine = built([true; 3]);
+    let mut coarse = built([true; 3]);
+    coarse.coarsen(3, 0.0);
+    let mut rng = Rng::new(33);
+    for _ in 0..50 {
+        let sel = sphere(&fine, rng_point(&mut rng), rng.range(0.005, 0.2));
+        let (fp, fk) = fine.select(&sel, BUDGET);
+        let (cp, ck) = coarse.select(&sel, BUDGET);
+        for (t, chunks) in &fp {
+            for c in chunks {
+                assert!(cp[t].contains(c), "lost chunk {c} of ptype {t}");
+            }
+        }
+        assert_eq!(fk, ck, "coarsen only touches primary sets");
+    }
+}
+
+#[test]
+fn coarsening_shrinks_the_index() {
+    let mut ix = built([true; 3]);
+    let before = ix.stats().serialized_primary;
+    ix.coarsen(3, 0.0);
+    assert!(ix.stats().serialized_primary < before);
+}
+
+// ------------------------------------------------------------------ to_bytes
+
+#[test]
+fn header_layout() {
+    let b = new([true, false, true]).to_bytes();
+    assert_eq!(b.len(), HEADER, "an empty index is just the header");
+    assert_eq!(&b[..8], b"YTSI0002");
+    let u32_at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let f64_at = |o: usize| f64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    assert_eq!((u32_at(8), u32_at(12), u32_at(16)), (8, 6, 2), "order, kernel_order, extra");
+    let edges: Vec<f64> = (0..6).map(|i| f64_at(20 + 8 * i)).collect();
+    assert_eq!(edges, [-1.0, -2.0, -3.0, 1.0, 2.0, 3.0]);
+    assert_eq!(u32_at(68), 0b101, "periodic flags, bit i = axis i");
+}
+
+#[test]
+fn flags_cover_each_axis() {
+    for (periodic, flags) in [
+        ([false; 3], 0),
+        ([true, false, false], 1),
+        ([false, true, false], 2),
+        ([false, false, true], 4),
+        ([true; 3], 7),
+    ] {
+        let b = new(periodic).to_bytes();
+        assert_eq!(u32::from_le_bytes(b[68..72].try_into().unwrap()), flags);
+    }
+}
+
+#[test]
+fn byte_length_matches_stats() {
+    let ix = built([true; 3]);
+    let s = ix.stats();
+    let units = s.units_primary + s.units_kernel;
+    assert_eq!(
+        ix.to_bytes().len(),
+        HEADER + UNIT_HEADER * units + s.serialized_primary + s.serialized_kernel
+    );
+}
+
+#[test]
+fn stats_counts_units() {
+    let s = built([true; 3]).stats();
+    assert_eq!(s.units_primary, 8, "4 chunks x 2 ptypes");
+    assert_eq!(s.units_kernel, 4, "only ptype 1 has hsml");
+    assert!(s.card_primary > 0 && s.card_kernel > 0);
+    assert!(s.containers_primary > 0 && s.containers_kernel > 0);
+}
+
+// ------------------------------------------------------------------ from_bytes
+
+#[test]
+fn round_trip_keeps_everything() {
+    let mut ix = built([true, false, true]);
+    ix.coarsen(3, 0.0);
+    let bytes = ix.to_bytes();
+    let back = Index::from_bytes(&bytes).unwrap();
+    assert_eq!(back.to_bytes(), bytes);
+    // distinct kernel_order and extra: catches them being swapped
+    assert_eq!((back.order, back.kernel_order, back.extra), (8, 6, 2));
+    assert_eq!(back.left_edge, [-1.0, -2.0, -3.0]);
+    assert_eq!(back.right_edge, [1.0, 2.0, 3.0]);
+    assert_eq!(back.periodic, [true, false, true]);
+    let mut rng = Rng::new(34);
+    for _ in 0..20 {
+        let sel = sphere(&ix, rng_point(&mut rng), rng.range(0.005, 0.2));
+        assert_eq!(ix.select(&sel, BUDGET), back.select(&sel, BUDGET));
+    }
+}
+
+#[test]
+fn round_trip_keeps_stats() {
+    let ix = built([true; 3]);
+    let back = Index::from_bytes(&ix.to_bytes()).unwrap();
+    let (a, b) = (ix.stats(), back.stats());
+    assert_eq!(
+        (a.units_primary, a.units_kernel, a.card_primary, a.card_kernel),
+        (b.units_primary, b.units_kernel, b.card_primary, b.card_kernel)
+    );
+}
+
+#[test]
+fn bad_magic() {
+    assert!(matches!(expect_err(Index::from_bytes(b"")), Error::BadMagic));
+    assert!(matches!(expect_err(Index::from_bytes(b"YTSI00")), Error::BadMagic));
+    let mut b = new([true; 3]).to_bytes();
+    b[7] = b'1'; // YTSI0001: the old format
+    assert!(matches!(expect_err(Index::from_bytes(&b)), Error::BadMagic));
+}
+
+#[test]
+fn truncated_header() {
+    let b = new([true; 3]).to_bytes();
+    for len in 8..HEADER {
+        let e = expect_err(Index::from_bytes(&b[..len]));
+        assert!(matches!(e, Error::Truncated), "len {len}: {e}");
+    }
+}
+
+/// Cutting the file anywhere must give an error or a valid (shorter) index,
+/// never a panic. A cut exactly between two units is a valid file.
+#[test]
+fn truncation_anywhere_never_panics() {
+    let b = built([true; 3]).to_bytes();
+    for len in 0..b.len() {
+        if let Ok(ix) = Index::from_bytes(&b[..len]) {
+            assert_eq!(ix.to_bytes(), &b[..len], "len {len}");
+        }
+    }
+}
+
+#[test]
+fn trailing_partial_unit_is_truncated() {
+    let mut b = built([true; 3]).to_bytes();
+    b.extend_from_slice(&[1, 2, 3]);
+    assert!(matches!(expect_err(Index::from_bytes(&b)), Error::Truncated));
+}
+
+#[test]
+fn unknown_flag_bits_are_rejected() {
+    let mut b = new([true; 3]).to_bytes();
+    b[68..72].copy_from_slice(&0b1111u32.to_le_bytes());
+    assert!(matches!(expect_err(Index::from_bytes(&b)), Error::BadFlags(0b1111)));
+}
+
+#[test]
+fn order_above_10_in_file_is_rejected() {
+    let mut b = new([true; 3]).to_bytes();
+    b[8..12].copy_from_slice(&11u32.to_le_bytes());
+    assert!(matches!(expect_err(Index::from_bytes(&b)), Error::BadOrder(11)));
+}
+
+#[test]
+fn unknown_unit_kind_is_rejected() {
+    let mut b = built([true; 3]).to_bytes();
+    b[HEADER + 5] = 2; // kind byte of the first unit
+    assert!(matches!(expect_err(Index::from_bytes(&b)), Error::BadKind(2)));
+}
+
+#[test]
+fn corrupt_roaring_data_is_rejected() {
+    let mut b = built([true; 3]).to_bytes();
+    let start = HEADER + UNIT_HEADER;
+    b[start..start + 4].copy_from_slice(&[0xFF; 4]); // the Roaring cookie
+    assert!(matches!(expect_err(Index::from_bytes(&b)), Error::Roaring(_)));
+}
+
+// ------------------------------------------------------------------ errors
+
+#[test]
+fn errors_are_std_errors_with_useful_messages() {
+    let e = Error::HsmlLength { hsml: 2, pos: 3 };
+    let msg = e.to_string();
+    assert!(msg.contains('2') && msg.contains('3'), "{msg}");
+    let dyn_err: &dyn std::error::Error = &e;
+    assert!(!dyn_err.to_string().is_empty());
+    assert!(Error::BadOrder(11).to_string().contains("11"));
+    assert!(!format!("{:?}", Error::Truncated).is_empty());
+}
