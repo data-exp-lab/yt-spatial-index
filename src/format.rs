@@ -1,4 +1,4 @@
-use crate::index::Error;
+use crate::error::Error;
 
 pub(crate) fn take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8], Error> {
     // Split off bytes from the front of a buffer, error if it's too short, and manage it mutably so

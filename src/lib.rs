@@ -8,6 +8,7 @@
 //! particles) and, for SPH types, a *kernel* set (cells its kernels reach).
 //! Positions arrive normalized to [0, 1).
 
+use crate::error::Error;
 use crate::index::Index;
 use crate::morton::{cell, morton};
 use crate::select::Sel;
@@ -15,12 +16,11 @@ use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
-use roaring::RoaringBitmap;
-use std::collections::BTreeMap;
 
 type Unit = (u32, u8); // (chunk, ptype)
 
 mod coarsen;
+mod error;
 mod format;
 mod index;
 mod kernel;
@@ -157,25 +157,15 @@ impl PyIndex {
 
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
-        let sum = |m: &BTreeMap<Unit, RoaringBitmap>| -> (usize, u64, u64) {
-            m.values().fold((0, 0, 0), |(s, c, k), b| {
-                (
-                    s + b.serialized_size(),
-                    c + b.len(),
-                    k + b.statistics().n_containers as u64,
-                )
-            })
-        };
-        let (ps, pc, pk) = sum(&self.inner.prim);
-        let (gs, gc, gk) = sum(&self.inner.kernel);
-        d.set_item("units_primary", self.inner.prim.len())?;
-        d.set_item("units_kernel", self.inner.kernel.len())?;
-        d.set_item("serialized_primary", ps)?;
-        d.set_item("serialized_kernel", gs)?;
-        d.set_item("card_primary", pc)?;
-        d.set_item("card_kernel", gc)?;
-        d.set_item("containers_primary", pk)?;
-        d.set_item("containers_kernel", gk)?;
+        let stats = self.inner.stats();
+        d.set_item("units_primary", stats.units_primary)?;
+        d.set_item("units_kernel", stats.units_kernel)?;
+        d.set_item("serialized_primary", stats.serialized_primary)?;
+        d.set_item("serialized_kernel", stats.serialized_kernel)?;
+        d.set_item("card_primary", stats.card_primary)?;
+        d.set_item("card_kernel", stats.card_kernel)?;
+        d.set_item("containers_primary", stats.containers_primary)?;
+        d.set_item("containers_kernel", stats.containers_kernel)?;
         Ok(d)
     }
 
@@ -209,8 +199,8 @@ fn yt_spatial_index(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-impl From<index::Error> for PyErr {
-    fn from(e: index::Error) -> PyErr {
+impl From<Error> for PyErr {
+    fn from(e: Error) -> PyErr {
         PyValueError::new_err(e.to_string())
     }
 }

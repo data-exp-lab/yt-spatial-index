@@ -1,0 +1,26 @@
+#[derive(Debug)]
+pub(crate) enum Error {
+    BadOrder(u32),
+    Truncated,
+    BadMagic,
+    BadFlags(u32),
+    BadKind(u8),
+    Roaring(String),
+    HsmlLength { hsml: usize, pts: usize },
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadOrder(o) => write!(f, "bad order {o} (must be <= 10)"),
+            Self::Truncated => write!(f, "truncated index"),
+            Self::BadMagic => write!(f, "not a YTSI0002 index"),
+            Self::BadFlags(flg) => write!(f, "bad flags {:#x}", flg),
+            Self::BadKind(k) => write!(f, "bad kind {}", k),
+            Self::Roaring(s) => write!(f, "roaring error: {}", s),
+            Self::HsmlLength { hsml, pts } => {
+                write!(f, "hsml length {hsml} does not match points length {pts}")
+            }
+        }
+    }
+}

@@ -1,4 +1,5 @@
 use crate::coarsen::coarsen_units;
+use crate::error::Error;
 use crate::format::{take, take_f64_le, take_u32_le, take_u64_le};
 use crate::kernel::kernel_bitmap;
 use crate::morton::{cell, morton};
@@ -15,20 +16,22 @@ pub(crate) struct Index {
     pub left_edge: [f64; 3],
     pub right_edge: [f64; 3],
     pub periodic: [bool; 3],
-    pub prim: BTreeMap<Unit, RoaringBitmap>,
-    pub kernel: BTreeMap<Unit, RoaringBitmap>,
+    prim: BTreeMap<Unit, RoaringBitmap>,
+    kernel: BTreeMap<Unit, RoaringBitmap>,
+}
+
+pub(crate) struct Stats {
+    pub units_primary: usize,
+    pub units_kernel: usize,
+    pub serialized_primary: usize,
+    pub serialized_kernel: usize,
+    pub card_primary: u64,
+    pub card_kernel: u64,
+    pub containers_primary: u64,
+    pub containers_kernel: u64,
 }
 
 pub(crate) type Hits = BTreeMap<u8, Vec<u32>>; // ptype -> chunks
-pub(crate) enum Error {
-    BadOrder(u32),
-    Truncated,
-    BadMagic,
-    BadFlags(u32),
-    BadKind(u8),
-    Roaring(String),
-    HsmlLength(usize, usize),
-}
 
 impl Index {
     pub fn new(
@@ -59,12 +62,9 @@ impl Index {
         for v in [self.order, self.kernel_order, self.extra] {
             buf.extend_from_slice(&v.to_le_bytes());
         }
-        let _ = self
-            .left_edge
-            .map(|v| buf.extend_from_slice(&v.to_le_bytes()));
-        let _ = self
-            .right_edge
-            .map(|v| buf.extend_from_slice(&v.to_le_bytes()));
+        for v in self.left_edge.iter().chain(self.right_edge.iter()) {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
         let flags: u32 = (self.periodic[0] as u32)
             | (self.periodic[1] as u32) << 1
             | (self.periodic[2] as u32) << 2;
@@ -130,7 +130,10 @@ impl Index {
     ) -> Result<(), Error> {
         if let Some(h) = hsml {
             if h.len() != pts.len() {
-                return Err(Error::HsmlLength(h.len(), pts.len()));
+                return Err(Error::HsmlLength {
+                    hsml: h.len(),
+                    pts: pts.len(),
+                });
             }
         }
         let n = self.order;
@@ -178,27 +181,28 @@ impl Index {
         };
         (hit(&self.prim), hit(&self.kernel))
     }
-}
 
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::BadOrder(o) => write!(f, "bad order {o} (must be <= 10)"),
-            Self::Truncated => write!(f, "truncated index"),
-            Self::BadMagic => write!(f, "not a YTSI0002 index"),
-            Self::BadFlags(flg) => write!(f, "bad flags {:#x}", flg),
-            Self::BadKind(k) => write!(f, "bad kind {}", k),
-            Self::Roaring(s) => write!(f, "roaring error: {}", s),
-            Self::HsmlLength(hsml_len, pts_len) => write!(
-                f,
-                "hsml length {hsml_len} does not match points length {pts_len}"
-            ),
+    pub fn stats(&self) -> Stats {
+        let sum = |m: &BTreeMap<Unit, RoaringBitmap>| -> (usize, u64, u64) {
+            m.values().fold((0, 0, 0), |(s, c, k), b| {
+                (
+                    s + b.serialized_size(),
+                    c + b.len(),
+                    k + b.statistics().n_containers as u64,
+                )
+            })
+        };
+        let (ps, pc, pk) = sum(&self.prim);
+        let (gs, gc, gk) = sum(&self.kernel);
+        Stats {
+            units_primary: self.prim.len(),
+            units_kernel: self.kernel.len(),
+            serialized_primary: ps,
+            serialized_kernel: gs,
+            card_primary: pc,
+            card_kernel: gc,
+            containers_primary: pk,
+            containers_kernel: gk,
         }
-    }
-}
-
-impl std::fmt::Debug for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self)
     }
 }
