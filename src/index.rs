@@ -7,10 +7,14 @@ use crate::select::{selector_bitmap, Sel};
 use rayon::prelude::*;
 use roaring::RoaringBitmap;
 use std::collections::BTreeMap;
+use std::marker::PhantomData; // this is neat. I like this.
 
 pub(crate) type Unit = (u32, String); // (chunk, ptype)
 
-pub(crate) struct Index {
+pub(crate) struct Building;
+pub(crate) struct Ready;
+
+struct Data {
     pub order: u32,
     pub kernel_order: u32,
     pub kernel_extra: u32,
@@ -21,6 +25,13 @@ pub(crate) struct Index {
     kernel: BTreeMap<Unit, RoaringBitmap>,
 }
 
+pub(crate) struct Index<S> {
+    data: Data,
+    _state: PhantomData<S>,
+}
+
+pub(crate) type Builder = Index<Building>;
+pub(crate) type Finalized = Index<Ready>;
 pub(crate) struct Stats {
     pub units_primary: usize,
     pub units_kernel: usize,
@@ -34,7 +45,58 @@ pub(crate) struct Stats {
 
 pub(crate) type Hits = BTreeMap<String, Vec<u32>>; // ptype -> chunks
 
-impl Index {
+impl<S> Index<S> {
+    pub fn order(&self) -> u32 {
+        self.data.order
+    }
+    pub fn kernel_order(&self) -> u32 {
+        self.data.kernel_order
+    }
+    pub fn kernel_extra(&self) -> u32 {
+        self.data.kernel_extra
+    }
+    pub fn left_edge(&self) -> [f64; 3] {
+        self.data.left_edge
+    }
+    pub fn right_edge(&self) -> [f64; 3] {
+        self.data.right_edge
+    }
+    pub fn periodic(&self) -> [bool; 3] {
+        self.data.periodic
+    }
+    fn into_state<T>(self) -> Index<T> {
+        Index {
+            data: self.data,
+            _state: PhantomData,
+        }
+    }
+    /// Returns statistics about the index.
+    pub fn stats(&self) -> Stats {
+        let sum = |m: &BTreeMap<Unit, RoaringBitmap>| -> (usize, u64, u64) {
+            m.values().fold((0, 0, 0), |(s, c, k), b| {
+                (
+                    s + b.serialized_size(),
+                    c + b.len(),
+                    k + b.statistics().n_containers as u64,
+                )
+            })
+        };
+        let (ps, pc, pk) = sum(&self.data.prim);
+        let (gs, gc, gk) = sum(&self.data.kernel);
+        Stats {
+            units_primary: self.data.prim.len(),
+            units_kernel: self.data.kernel.len(),
+            serialized_primary: ps,
+            serialized_kernel: gs,
+            card_primary: pc,
+            card_kernel: gc,
+            containers_primary: pk,
+            containers_kernel: gk,
+        }
+    }
+}
+
+impl Index<Building> {
     pub fn new(
         order: u32,
         kernel_order: u32,
@@ -46,7 +108,7 @@ impl Index {
         if order > 10 {
             return Err(Error::BadOrder(order));
         }
-        Ok(Self {
+        let data = Data {
             order,
             kernel_order: kernel_order.min(order),
             kernel_extra: extra,
@@ -55,22 +117,95 @@ impl Index {
             periodic,
             prim: BTreeMap::new(),   // prim
             kernel: BTreeMap::new(), // kernel
+        };
+        Ok(Self {
+            data,
+            _state: PhantomData,
         })
     }
+    pub fn add(
+        &mut self,
+        chunk: u32,
+        ptype: String,
+        pts: &[[f64; 3]],
+        hsml: Option<&[f64]>,
+    ) -> Result<(), Error> {
+        if let Some(h) = hsml {
+            if h.len() != pts.len() {
+                return Err(Error::HsmlLength {
+                    hsml: h.len(),
+                    pts: pts.len(),
+                });
+            }
+        }
+        let n = self.data.order;
+        let mut keys: Vec<u32> = pts
+            .par_iter()
+            .map(|p| morton(cell(p[0], n), cell(p[1], n), cell(p[2], n)) as u32)
+            .collect();
+        keys.par_sort_unstable();
+        keys.dedup();
+        let mut pb = RoaringBitmap::from_sorted_iter(keys).unwrap();
+        pb.optimize();
+        *self.data.prim.entry((chunk, ptype.clone())).or_default() |= pb;
+        if let Some(h) = hsml {
+            let kb = kernel_bitmap(
+                pts,
+                h,
+                n,
+                self.data.kernel_order,
+                self.data.kernel_extra,
+                self.data.periodic,
+            );
+            *self.data.kernel.entry((chunk, ptype)).or_default() |= kb;
+        }
+        Ok(())
+    }
+
+    /// Conservative coarsening of primary sets (per ptype): every key is
+    /// replaced by its coarsest ancestor block at level >= lmin that holds
+    /// keys of no other unit of the same ptype. If min_fill > 0, a block at
+    /// level l is only used if at least that fraction of its children at
+    /// level min(l + 2, N) are occupied by the unit.
+    pub fn coarsen(&mut self, lmin: u32, min_fill: f64) {
+        let n = self.data.order;
+        let lmin = lmin.min(n);
+        let prim = std::mem::take(&mut self.data.prim);
+        self.data.prim = coarsen_units(prim, n, lmin, min_fill);
+    }
+
+    pub fn finalize(mut self, coarsen_level: Option<u32>) -> Index<Ready> {
+        if let Some(l) = coarsen_level {
+            self.coarsen(l, 0.0);
+        }
+        self.into_state()
+    }
+}
+
+impl Index<Ready> {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf: Vec<u8> = Vec::new();
         buf.extend_from_slice(b"YTSI0002");
-        for v in [self.order, self.kernel_order, self.kernel_extra] {
+        for v in [
+            self.data.order,
+            self.data.kernel_order,
+            self.data.kernel_extra,
+        ] {
             buf.extend_from_slice(&v.to_le_bytes());
         }
-        for v in self.left_edge.iter().chain(self.right_edge.iter()) {
+        for v in self
+            .data
+            .left_edge
+            .iter()
+            .chain(self.data.right_edge.iter())
+        {
             buf.extend_from_slice(&v.to_le_bytes());
         }
-        let flags: u32 = (self.periodic[0] as u32)
-            | (self.periodic[1] as u32) << 1
-            | (self.periodic[2] as u32) << 2;
+        let flags: u32 = (self.data.periodic[0] as u32)
+            | (self.data.periodic[1] as u32) << 1
+            | (self.data.periodic[2] as u32) << 2;
         buf.extend_from_slice(&flags.to_le_bytes());
-        for (kind, m) in [(0u8, &self.prim), (1u8, &self.kernel)] {
+        for (kind, m) in [(0u8, &self.data.prim), (1u8, &self.data.kernel)] {
             for (u, b) in m {
                 buf.extend_from_slice(&u.0.to_le_bytes());
                 buf.push(u.1.len() as u8);
@@ -116,67 +251,16 @@ impl Index {
             let b = RoaringBitmap::deserialize_from(take(&mut rest, len)?)
                 .map_err(|e| Error::Roaring(e.to_string()))?;
             match kind {
-                0 => ix.prim.insert(unit, b),
-                1 => ix.kernel.insert(unit, b),
+                0 => ix.data.prim.insert(unit, b),
+                1 => ix.data.kernel.insert(unit, b),
                 _ => return Err(Error::BadKind(kind)),
             };
         }
-        Ok(ix)
-    }
-
-    pub fn add(
-        &mut self,
-        chunk: u32,
-        ptype: String,
-        pts: &[[f64; 3]],
-        hsml: Option<&[f64]>,
-    ) -> Result<(), Error> {
-        if let Some(h) = hsml {
-            if h.len() != pts.len() {
-                return Err(Error::HsmlLength {
-                    hsml: h.len(),
-                    pts: pts.len(),
-                });
-            }
-        }
-        let n = self.order;
-        let mut keys: Vec<u32> = pts
-            .par_iter()
-            .map(|p| morton(cell(p[0], n), cell(p[1], n), cell(p[2], n)) as u32)
-            .collect();
-        keys.par_sort_unstable();
-        keys.dedup();
-        let mut pb = RoaringBitmap::from_sorted_iter(keys).unwrap();
-        pb.optimize();
-        *self.prim.entry((chunk, ptype.clone())).or_default() |= pb;
-        if let Some(h) = hsml {
-            let kb = kernel_bitmap(
-                pts,
-                h,
-                n,
-                self.kernel_order,
-                self.kernel_extra,
-                self.periodic,
-            );
-            *self.kernel.entry((chunk, ptype)).or_default() |= kb;
-        }
-        Ok(())
-    }
-
-    /// Conservative coarsening of primary sets (per ptype): every key is
-    /// replaced by its coarsest ancestor block at level >= lmin that holds
-    /// keys of no other unit of the same ptype. If min_fill > 0, a block at
-    /// level l is only used if at least that fraction of its children at
-    /// level min(l + 2, N) are occupied by the unit.
-    pub fn coarsen(&mut self, lmin: u32, min_fill: f64) {
-        let n = self.order;
-        let lmin = lmin.min(n);
-        let prim = std::mem::take(&mut self.prim);
-        self.prim = coarsen_units(prim, n, lmin, min_fill);
+        Ok(ix.into_state())
     }
 
     pub fn select(&self, sel: &Sel, budget: usize) -> (Hits, Hits) {
-        let q = selector_bitmap(sel, self.order, budget);
+        let q = selector_bitmap(sel, self.data.order, budget);
         let hit = |m: &BTreeMap<Unit, RoaringBitmap>| {
             let v: Vec<&Unit> = m
                 .par_iter()
@@ -189,30 +273,6 @@ impl Index {
             }
             out
         };
-        (hit(&self.prim), hit(&self.kernel))
-    }
-
-    pub fn stats(&self) -> Stats {
-        let sum = |m: &BTreeMap<Unit, RoaringBitmap>| -> (usize, u64, u64) {
-            m.values().fold((0, 0, 0), |(s, c, k), b| {
-                (
-                    s + b.serialized_size(),
-                    c + b.len(),
-                    k + b.statistics().n_containers as u64,
-                )
-            })
-        };
-        let (ps, pc, pk) = sum(&self.prim);
-        let (gs, gc, gk) = sum(&self.kernel);
-        Stats {
-            units_primary: self.prim.len(),
-            units_kernel: self.kernel.len(),
-            serialized_primary: ps,
-            serialized_kernel: gs,
-            card_primary: pc,
-            card_kernel: gc,
-            containers_primary: pk,
-            containers_kernel: gk,
-        }
+        (hit(&self.data.prim), hit(&self.data.kernel))
     }
 }

@@ -9,11 +9,11 @@
 //! Positions arrive normalized to [0, 1).
 
 use crate::error::Error;
-use crate::index::Index;
+use crate::index::{Builder, Finalized};
 use crate::morton::{cell, morton};
 use crate::select::Sel;
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
@@ -25,9 +25,52 @@ mod kernel;
 mod morton;
 mod select;
 
+enum State {
+    Building(Builder),
+    Ready(Finalized),
+    Empty,
+}
+
 #[pyclass(name = "Index")]
 struct PyIndex {
-    inner: index::Index,
+    state: State,
+}
+
+// No methods are exposed from this sections
+impl PyIndex {
+    fn building(&mut self) -> PyResult<&mut Builder> {
+        match &mut self.state {
+            State::Building(ix) => Ok(ix),
+            State::Ready(_) => Err(PyRuntimeError::new_err(
+                "Index is finalized; cannot add more units",
+            )),
+            State::Empty => Err(PyRuntimeError::new_err(
+                "Index is empty; cannot add more units",
+            )),
+        }
+    }
+    fn ready(&self) -> PyResult<&Finalized> {
+        match &self.state {
+            State::Ready(ix) => Ok(ix),
+            State::Building(_) => Err(PyRuntimeError::new_err(
+                "Index is still building; must finalize before selecting",
+            )),
+            State::Empty => Err(PyRuntimeError::new_err(
+                "Index is empty; cannot select units",
+            )),
+        }
+    }
+}
+
+// This macro will call the same expression, whichever state the index is in.
+macro_rules! either {
+    ($state:expr, $ix:ident => $body:expr) => {
+        match $state {
+            State::Building($ix) => $body,
+            State::Ready($ix) => $body,
+            State::Empty => unreachable!("Index is empty; cannot perform this operation",),
+        }
+    };
 }
 
 #[pymethods]
@@ -42,7 +85,7 @@ impl PyIndex {
         kernel_order: u32,
         kernel_extra: u32,
     ) -> PyResult<Self> {
-        let inner = Index::new(
+        let ix = Builder::new(
             order,
             kernel_order,
             kernel_extra,
@@ -50,48 +93,44 @@ impl PyIndex {
             right_edge,
             periodic,
         )?;
-        Ok(Self { inner })
+        Ok(Self {
+            state: State::Building(ix),
+        })
     }
 
     #[getter]
     fn order(&self) -> u32 {
-        self.inner.order
+        either!(&self.state, ix => ix.order())
+    }
+
+    #[getter]
+    fn kernel_order(&self) -> u32 {
+        either!(&self.state, ix => ix.kernel_order())
+    }
+
+    #[getter]
+    fn kernel_extra(&self) -> u32 {
+        either!(&self.state, ix => ix.kernel_extra())
     }
 
     #[getter]
     fn periodic(&self) -> (bool, bool, bool) {
-        (
-            self.inner.periodic[0],
-            self.inner.periodic[1],
-            self.inner.periodic[2],
-        )
+        either!(&self.state, ix => ix.periodic().into())
     }
 
     #[getter]
     fn domain(&self) -> (f64, f64, f64) {
-        (
-            self.inner.right_edge[0] - self.inner.left_edge[0],
-            self.inner.right_edge[1] - self.inner.left_edge[1],
-            self.inner.right_edge[2] - self.inner.left_edge[2],
-        )
+        either!(&self.state, ix => std::array::from_fn(|i| ix.right_edge()[i] - ix.left_edge()[i]).into())
     }
 
     #[getter]
     fn left_edge(&self) -> (f64, f64, f64) {
-        (
-            self.inner.left_edge[0],
-            self.inner.left_edge[1],
-            self.inner.left_edge[2],
-        )
+        either!(&self.state, ix => ix.left_edge().into())
     }
 
     #[getter]
     fn right_edge(&self) -> (f64, f64, f64) {
-        (
-            self.inner.right_edge[0],
-            self.inner.right_edge[1],
-            self.inner.right_edge[2],
-        )
+        either!(&self.state, ix => ix.right_edge().into())
     }
 
     /// Add one unit's particles. pos: (n, 3) float64 normalized to [0, 1).
@@ -105,13 +144,14 @@ impl PyIndex {
         pos: PyReadonlyArray2<f64>,
         hsml: Option<PyReadonlyArray1<f64>>,
     ) -> PyResult<()> {
+        let ix = self.building()?;
         let pos = pos.as_array();
         if pos.ncols() != 3 {
             return Err(PyValueError::new_err("pos must be (n, 3)"));
         }
         let pts: Vec<[f64; 3]> = pos.outer_iter().map(|r| [r[0], r[1], r[2]]).collect();
         let h: Option<Vec<f64>> = hsml.map(|h| h.as_array().to_vec());
-        py.allow_threads(|| self.inner.add(chunk, ptype, &pts, h.as_deref()))?;
+        py.allow_threads(|| ix.add(chunk, ptype, &pts, h.as_deref()))?;
         Ok(())
     }
 
@@ -121,8 +161,10 @@ impl PyIndex {
     /// level l is only used if at least that fraction of its children at
     /// level min(l + 2, N) are occupied by the unit.
     #[pyo3(signature = (lmin, min_fill=0.0))]
-    fn coarsen(&mut self, py: Python<'_>, lmin: u32, min_fill: f64) {
-        py.allow_threads(move || self.inner.coarsen(lmin, min_fill));
+    fn coarsen(&mut self, py: Python<'_>, lmin: u32, min_fill: f64) -> PyResult<()> {
+        let ix = self.building()?;
+        py.allow_threads(move || ix.coarsen(lmin, min_fill));
+        Ok(())
     }
 
     /// Select units for a sphere (a=centre, b=[r]) or box (a=lo, b=hi), normalized.
@@ -136,11 +178,12 @@ impl PyIndex {
         b: Vec<f64>,
         budget: usize,
     ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+        let ix = self.ready()?;
         let sel = match kind {
             "sphere" => Sel::Sphere {
                 c: [a[0], a[1], a[2]],
                 r: b[0],
-                periodic: self.inner.periodic,
+                periodic: ix.periodic(),
             },
             "box" => Sel::Box {
                 lo: [a[0], a[1], a[2]],
@@ -148,7 +191,7 @@ impl PyIndex {
             },
             _ => return Err(PyValueError::new_err("kind must be sphere or box")),
         };
-        let (prim, kern) = py.allow_threads(|| self.inner.select(&sel, budget));
+        let (prim, kern) = py.allow_threads(|| ix.select(&sel, budget));
         let (dp, dk) = (PyDict::new(py), PyDict::new(py));
         for (t, v) in prim {
             dp.set_item(t, v)?;
@@ -161,7 +204,7 @@ impl PyIndex {
 
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
-        let stats = self.inner.stats();
+        let stats = either!(&self.state, ix => ix.stats());
         d.set_item("units_primary", stats.units_primary)?;
         d.set_item("units_kernel", stats.units_kernel)?;
         d.set_item("serialized_primary", stats.serialized_primary)?;
@@ -174,16 +217,33 @@ impl PyIndex {
     }
 
     /// Header + per unit (chunk u32, ptype u8, kind u8, len u64, roaring bytes).
-    fn serialize<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-        let buf = py.allow_threads(|| self.inner.to_bytes());
-        PyBytes::new(py, &buf)
+    fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let ix = self.ready()?;
+        let buf = py.allow_threads(|| ix.to_bytes());
+        Ok(PyBytes::new(py, &buf))
     }
 
     #[staticmethod]
-    fn deserialize(data: &[u8]) -> PyResult<Self> {
+    fn from_bytes(data: &[u8]) -> PyResult<Self> {
         Ok(Self {
-            inner: Index::from_bytes(data)?,
+            state: State::Ready(Finalized::from_bytes(data)?),
         })
+    }
+
+    #[pyo3(signature = (coarsen_level=Some(6)))]
+    fn finalize(&mut self, py: Python<'_>, coarsen_level: Option<u32>) -> PyResult<()> {
+        match std::mem::replace(&mut self.state, State::Empty) {
+            State::Building(ix) => {
+                self.state = State::Ready(py.allow_threads(|| ix.finalize(coarsen_level)));
+                Ok(())
+            }
+            other => {
+                self.state = other;
+                Err(PyRuntimeError::new_err(
+                    "Index is already finalized; cannot finalize again",
+                ))
+            }
+        }
     }
 }
 

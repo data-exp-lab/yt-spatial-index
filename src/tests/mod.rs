@@ -1,7 +1,7 @@
 //! Rust-only tests: `cargo test`. No Python involved.
 //!
-//! Written against the state after TODO.md; until items 1 (`Index::stats`)
-//! and 2 (`crate::error::Error`) are done, this module won't compile.
+//! Index tests build with `Builder`, then `finalize` before querying or
+//! serializing; `Finalized::from_bytes` loads a saved index.
 
 mod coarsen;
 mod format;

@@ -1,6 +1,6 @@
 use super::{blob, Rng};
 use crate::error::Error;
-use crate::index::Index;
+use crate::index::{Builder, Finalized, Index};
 use crate::select::Sel;
 
 const BUDGET: usize = 65536;
@@ -9,8 +9,13 @@ const HEADER: usize = 8 + 3 * 4 + 6 * 8 + 4; // magic, orders, edges, flags
 const BUILT_NAME_BYTES: usize = 4 * 2 + 4 * 3 + 4 * 3;
 const UNIT_HEADER: usize = 4 + 1 + 1 + 8; // chunk, name length, kind, len (+ the name)
 
-fn new(periodic: [bool; 3]) -> Index {
-    Index::new(8, 6, 2, [-1.0, -2.0, -3.0], [1.0, 2.0, 3.0], periodic).unwrap()
+fn new(periodic: [bool; 3]) -> Builder {
+    Builder::new(8, 6, 2, [-1.0, -2.0, -3.0], [1.0, 2.0, 3.0], periodic).unwrap()
+}
+
+/// An empty, finalized index.
+fn empty(periodic: [bool; 3]) -> Finalized {
+    new(periodic).finalize(None)
 }
 
 fn expect_err<T>(r: Result<T, Error>) -> Error {
@@ -29,7 +34,7 @@ const CENTRES: [[f64; 3]; 4] = [
 
 /// Four well-separated chunks, each with "dm" (no hsml) and "gas" (hsml).
 /// Units in file order: (0, dm), (0, gas), (1, dm), ...; kernels (c, gas).
-fn built(periodic: [bool; 3]) -> Index {
+fn built(periodic: [bool; 3]) -> Builder {
     let mut rng = Rng::new(30);
     let mut ix = new(periodic);
     for (c, centre) in CENTRES.iter().enumerate() {
@@ -42,11 +47,16 @@ fn built(periodic: [bool; 3]) -> Index {
     ix
 }
 
-fn sphere(ix: &Index, c: [f64; 3], r: f64) -> Sel {
+/// `built()`, finalized without coarsening.
+fn ready(periodic: [bool; 3]) -> Finalized {
+    built(periodic).finalize(None)
+}
+
+fn sphere<S>(ix: &Index<S>, c: [f64; 3], r: f64) -> Sel {
     Sel::Sphere {
         c,
         r,
-        periodic: ix.periodic,
+        periodic: ix.periodic(),
     }
 }
 
@@ -55,16 +65,16 @@ fn sphere(ix: &Index, c: [f64; 3], r: f64) -> Sel {
 #[test]
 fn new_rejects_order_above_10() {
     assert!(matches!(
-        expect_err(Index::new(11, 6, 2, [0.0; 3], [1.0; 3], [true; 3])),
+        expect_err(Builder::new(11, 6, 2, [0.0; 3], [1.0; 3], [true; 3])),
         Error::BadOrder(11)
     ));
-    assert!(Index::new(10, 10, 2, [0.0; 3], [1.0; 3], [true; 3]).is_ok());
+    assert!(Builder::new(10, 10, 2, [0.0; 3], [1.0; 3], [true; 3]).is_ok());
 }
 
 #[test]
 fn new_caps_kernel_order_at_order() {
-    let ix = Index::new(6, 9, 2, [0.0; 3], [1.0; 3], [true; 3]).unwrap();
-    assert_eq!(ix.kernel_order, 6);
+    let ix = Builder::new(6, 9, 2, [0.0; 3], [1.0; 3], [true; 3]).unwrap();
+    assert_eq!(ix.kernel_order(), 6);
 }
 
 #[test]
@@ -112,7 +122,10 @@ fn adding_twice_is_a_union() {
     twice.add(0, "dm".into(), &b, None).unwrap();
     let mut once = new([true; 3]);
     once.add(0, "dm".into(), &[a, b].concat(), None).unwrap();
-    assert_eq!(twice.to_bytes(), once.to_bytes());
+    assert_eq!(
+        twice.finalize(None).to_bytes(),
+        once.finalize(None).to_bytes()
+    );
 }
 
 #[test]
@@ -132,7 +145,7 @@ fn add_order_does_not_matter() {
     for (c, p) in chunks.iter().enumerate().rev() {
         rev.add(c as u32, "dm".into(), p, None).unwrap();
     }
-    assert_eq!(fwd.to_bytes(), rev.to_bytes());
+    assert_eq!(fwd.finalize(None).to_bytes(), rev.finalize(None).to_bytes());
 }
 
 fn rng_point(rng: &mut Rng) -> [f64; 3] {
@@ -155,7 +168,7 @@ fn add_empty_is_fine() {
 
 #[test]
 fn small_sphere_selects_only_its_chunk() {
-    let ix = built([true; 3]);
+    let ix = ready([true; 3]);
     for (c, centre) in CENTRES.iter().enumerate() {
         let (prim, _) = ix.select(&sphere(&ix, *centre, 0.01), BUDGET);
         assert_eq!(prim.get("dm"), Some(&vec![c as u32]), "dm, chunk {c}");
@@ -165,14 +178,14 @@ fn small_sphere_selects_only_its_chunk() {
 
 #[test]
 fn empty_region_selects_nothing() {
-    let ix = built([true; 3]);
+    let ix = ready([true; 3]);
     let (prim, kern) = ix.select(&sphere(&ix, [0.5, 0.5, 0.2], 0.03), BUDGET);
     assert!(prim.is_empty() && kern.is_empty(), "{prim:?} {kern:?}");
 }
 
 #[test]
 fn whole_domain_selects_everything_sorted() {
-    let ix = built([true; 3]);
+    let ix = ready([true; 3]);
     let (prim, kern) = ix.select(
         &Sel::Box {
             lo: [0.0; 3],
@@ -191,6 +204,7 @@ fn kernel_reaching_in_is_a_kernel_hit_not_primary() {
     let mut ix = new([true; 3]);
     ix.add(5, "gas".into(), &[[0.3, 0.5, 0.5]], Some(&[0.1]))
         .unwrap();
+    let ix = ix.finalize(None);
     let (prim, kern) = ix.select(&sphere(&ix, [0.37, 0.5, 0.5], 0.01), BUDGET);
     assert!(prim.is_empty(), "{prim:?}");
     assert_eq!(kern.get("gas"), Some(&vec![5]));
@@ -203,6 +217,7 @@ fn periodic_index_wraps_and_nonperiodic_does_not() {
         ix.add(0, "dm".into(), &[[0.01, 0.5, 0.5]], None).unwrap();
         ix.add(1, "gas".into(), &[[0.02, 0.5, 0.5]], Some(&[0.05]))
             .unwrap();
+        let ix = ix.finalize(None);
         let (prim, kern) = ix.select(&sphere(&ix, [0.98, 0.5, 0.5], 0.04), BUDGET);
         assert_eq!(
             prim.contains_key("dm"),
@@ -219,9 +234,8 @@ fn periodic_index_wraps_and_nonperiodic_does_not() {
 
 #[test]
 fn coarsening_only_adds_chunks() {
-    let fine = built([true; 3]);
-    let mut coarse = built([true; 3]);
-    coarse.coarsen(3, 0.0);
+    let fine = ready([true; 3]);
+    let coarse = built([true; 3]).finalize(Some(3));
     let mut rng = Rng::new(33);
     for _ in 0..50 {
         let sel = sphere(&fine, rng_point(&mut rng), rng.range(0.005, 0.2));
@@ -238,9 +252,9 @@ fn coarsening_only_adds_chunks() {
 
 #[test]
 fn coarsening_shrinks_the_index() {
-    let mut ix = built([true; 3]);
+    let ix = built([true; 3]);
     let before = ix.stats().serialized_primary;
-    ix.coarsen(3, 0.0);
+    let ix = ix.finalize(Some(3));
     assert!(ix.stats().serialized_primary < before);
 }
 
@@ -248,7 +262,7 @@ fn coarsening_shrinks_the_index() {
 
 #[test]
 fn header_layout() {
-    let b = new([true, false, true]).to_bytes();
+    let b = empty([true, false, true]).to_bytes();
     assert_eq!(b.len(), HEADER, "an empty index is just the header");
     assert_eq!(&b[..8], b"YTSI0002");
     let u32_at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
@@ -272,14 +286,14 @@ fn flags_cover_each_axis() {
         ([false, false, true], 4),
         ([true; 3], 7),
     ] {
-        let b = new(periodic).to_bytes();
+        let b = empty(periodic).to_bytes();
         assert_eq!(u32::from_le_bytes(b[68..72].try_into().unwrap()), flags);
     }
 }
 
 #[test]
 fn byte_length_matches_stats() {
-    let ix = built([true; 3]);
+    let ix = ready([true; 3]);
     let s = ix.stats();
     let units = s.units_primary + s.units_kernel;
     assert_eq!(
@@ -296,7 +310,7 @@ fn byte_length_matches_stats() {
 fn stats_counts_units() {
     let s = built([true; 3]).stats();
     assert_eq!(s.units_primary, 8, "4 chunks x 2 ptypes");
-    assert_eq!(s.units_kernel, 4, "only ptype 1 has hsml");
+    assert_eq!(s.units_kernel, 4, "only gas has hsml");
     assert!(s.card_primary > 0 && s.card_kernel > 0);
     assert!(s.containers_primary > 0 && s.containers_kernel > 0);
 }
@@ -305,19 +319,18 @@ fn stats_counts_units() {
 
 #[test]
 fn round_trip_keeps_everything() {
-    let mut ix = built([true, false, true]);
-    ix.coarsen(3, 0.0);
+    let ix = built([true, false, true]).finalize(Some(3));
     let bytes = ix.to_bytes();
-    let back = Index::from_bytes(&bytes).unwrap();
+    let back = Finalized::from_bytes(&bytes).unwrap();
     assert_eq!(back.to_bytes(), bytes);
     // distinct kernel_order and extra: catches them being swapped
     assert_eq!(
-        (back.order, back.kernel_order, back.kernel_extra),
+        (back.order(), back.kernel_order(), back.kernel_extra()),
         (8, 6, 2)
     );
-    assert_eq!(back.left_edge, [-1.0, -2.0, -3.0]);
-    assert_eq!(back.right_edge, [1.0, 2.0, 3.0]);
-    assert_eq!(back.periodic, [true, false, true]);
+    assert_eq!(back.left_edge(), [-1.0, -2.0, -3.0]);
+    assert_eq!(back.right_edge(), [1.0, 2.0, 3.0]);
+    assert_eq!(back.periodic(), [true, false, true]);
     let mut rng = Rng::new(34);
     for _ in 0..20 {
         let sel = sphere(&ix, rng_point(&mut rng), rng.range(0.005, 0.2));
@@ -327,8 +340,8 @@ fn round_trip_keeps_everything() {
 
 #[test]
 fn round_trip_keeps_stats() {
-    let ix = built([true; 3]);
-    let back = Index::from_bytes(&ix.to_bytes()).unwrap();
+    let ix = ready([true; 3]);
+    let back = Finalized::from_bytes(&ix.to_bytes()).unwrap();
     let (a, b) = (ix.stats(), back.stats());
     assert_eq!(
         (
@@ -349,23 +362,26 @@ fn round_trip_keeps_stats() {
 #[test]
 fn bad_magic() {
     assert!(matches!(
-        expect_err(Index::from_bytes(b"")),
+        expect_err(Finalized::from_bytes(b"")),
         Error::BadMagic
     ));
     assert!(matches!(
-        expect_err(Index::from_bytes(b"YTSI00")),
+        expect_err(Finalized::from_bytes(b"YTSI00")),
         Error::BadMagic
     ));
-    let mut b = new([true; 3]).to_bytes();
+    let mut b = empty([true; 3]).to_bytes();
     b[7] = b'1'; // YTSI0001: the old format
-    assert!(matches!(expect_err(Index::from_bytes(&b)), Error::BadMagic));
+    assert!(matches!(
+        expect_err(Finalized::from_bytes(&b)),
+        Error::BadMagic
+    ));
 }
 
 #[test]
 fn truncated_header() {
-    let b = new([true; 3]).to_bytes();
+    let b = empty([true; 3]).to_bytes();
     for len in 8..HEADER {
-        let e = expect_err(Index::from_bytes(&b[..len]));
+        let e = expect_err(Finalized::from_bytes(&b[..len]));
         assert!(matches!(e, Error::Truncated), "len {len}: {e}");
     }
 }
@@ -374,9 +390,9 @@ fn truncated_header() {
 /// never a panic. A cut exactly between two units is a valid file.
 #[test]
 fn truncation_anywhere_never_panics() {
-    let b = built([true; 3]).to_bytes();
+    let b = ready([true; 3]).to_bytes();
     for len in 0..b.len() {
-        if let Ok(ix) = Index::from_bytes(&b[..len]) {
+        if let Ok(ix) = Finalized::from_bytes(&b[..len]) {
             assert_eq!(ix.to_bytes(), &b[..len], "len {len}");
         }
     }
@@ -384,51 +400,51 @@ fn truncation_anywhere_never_panics() {
 
 #[test]
 fn trailing_partial_unit_is_truncated() {
-    let mut b = built([true; 3]).to_bytes();
+    let mut b = ready([true; 3]).to_bytes();
     b.extend_from_slice(&[1, 2, 3]);
     assert!(matches!(
-        expect_err(Index::from_bytes(&b)),
+        expect_err(Finalized::from_bytes(&b)),
         Error::Truncated
     ));
 }
 
 #[test]
 fn unknown_flag_bits_are_rejected() {
-    let mut b = new([true; 3]).to_bytes();
+    let mut b = empty([true; 3]).to_bytes();
     b[68..72].copy_from_slice(&0b1111u32.to_le_bytes());
     assert!(matches!(
-        expect_err(Index::from_bytes(&b)),
+        expect_err(Finalized::from_bytes(&b)),
         Error::BadFlags(0b1111)
     ));
 }
 
 #[test]
 fn order_above_10_in_file_is_rejected() {
-    let mut b = new([true; 3]).to_bytes();
+    let mut b = empty([true; 3]).to_bytes();
     b[8..12].copy_from_slice(&11u32.to_le_bytes());
     assert!(matches!(
-        expect_err(Index::from_bytes(&b)),
+        expect_err(Finalized::from_bytes(&b)),
         Error::BadOrder(11)
     ));
 }
 
 #[test]
 fn unknown_unit_kind_is_rejected() {
-    let mut b = built([true; 3]).to_bytes();
+    let mut b = ready([true; 3]).to_bytes();
     b[HEADER + 4 + 1 + 2] = 2; // kind byte of the first unit, (0, "dm")
     assert!(matches!(
-        expect_err(Index::from_bytes(&b)),
+        expect_err(Finalized::from_bytes(&b)),
         Error::BadKind(2)
     ));
 }
 
 #[test]
 fn corrupt_roaring_data_is_rejected() {
-    let mut b = built([true; 3]).to_bytes();
+    let mut b = ready([true; 3]).to_bytes();
     let start = HEADER + UNIT_HEADER + 2; // first unit's name is "dm"
     b[start..start + 4].copy_from_slice(&[0xFF; 4]); // the Roaring cookie
     assert!(matches!(
-        expect_err(Index::from_bytes(&b)),
+        expect_err(Finalized::from_bytes(&b)),
         Error::Roaring(_)
     ));
 }
@@ -444,4 +460,47 @@ fn errors_are_std_errors_with_useful_messages() {
     assert!(!dyn_err.to_string().is_empty());
     assert!(Error::BadOrder(11).to_string().contains("11"));
     assert!(!format!("{:?}", Error::Truncated).is_empty());
+}
+
+// ------------------------------------------------------------------ finalize
+
+#[test]
+fn finalize_without_coarsening_keeps_the_data() {
+    let b = built([true; 3]);
+    let before = b.stats();
+    let after = b.finalize(None).stats();
+    assert_eq!(
+        (
+            before.units_primary,
+            before.units_kernel,
+            before.card_primary,
+            before.card_kernel
+        ),
+        (
+            after.units_primary,
+            after.units_kernel,
+            after.card_primary,
+            after.card_kernel
+        )
+    );
+}
+
+#[test]
+fn finalize_keeps_parameters() {
+    let ix = built([true, false, true]).finalize(Some(3));
+    assert_eq!(
+        (ix.order(), ix.kernel_order(), ix.kernel_extra()),
+        (8, 6, 2)
+    );
+    assert_eq!(ix.left_edge(), [-1.0, -2.0, -3.0]);
+    assert_eq!(ix.right_edge(), [1.0, 2.0, 3.0]);
+    assert_eq!(ix.periodic(), [true, false, true]);
+}
+
+#[test]
+fn coarsening_only_touches_primary_sets() {
+    let fine = ready([true; 3]).stats();
+    let coarse = built([true; 3]).finalize(Some(3)).stats();
+    assert_eq!(fine.serialized_kernel, coarse.serialized_kernel);
+    assert_eq!(fine.card_kernel, coarse.card_kernel);
 }
