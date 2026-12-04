@@ -16,14 +16,14 @@ const RIGHTWRAP: &[f64] = &[0.0, -1.0];
 /// to the three spatial axes.  Previously it used NAN as a guard but now properly shifts.
 pub(crate) fn kernel_cells(
     p: [f64; 3],
-    r: f64,
+    r: [f64; 3],
     n: u32,
     gmax: u32,
     extra: u32,
     codes: &mut [Vec<u32>],
     periodic: [bool; 3],
 ) {
-    let w = (2.0 * r).max(1e-300);
+    let w = 2.0 * r.into_iter().fold(0.0, f64::max).max(1e-300);
     let l0 = (-w.log2()).floor() as i64 + extra as i64;
     let l = l0.clamp(0, gmax.min(n) as i64) as u32;
     let out = &mut codes[l as usize];
@@ -34,9 +34,9 @@ pub(crate) fn kernel_cells(
         if !periodic[ax] {
             continue;
         }
-        if p[ax] - r < 0.0 {
+        if p[ax] - r[ax] < 0.0 {
             shifts[ax] = LEFTWRAP;
-        } else if p[ax] + r >= 1.0 {
+        } else if p[ax] + r[ax] >= 1.0 {
             shifts[ax] = RIGHTWRAP;
         }
     }
@@ -48,8 +48,8 @@ pub(crate) fn kernel_cells(
                 let mut b = [0u64; 3];
                 let mut ok = true;
                 for ax in 0..3 {
-                    let lo = q[ax] - r;
-                    let hi = q[ax] + r;
+                    let lo = q[ax] - r[ax];
+                    let hi = q[ax] + r[ax];
                     if hi < 0.0 || lo >= 1.0 {
                         ok = false;
                         break;
@@ -78,7 +78,7 @@ pub(crate) fn kernel_cells(
 /// expanded to key ranges once, skipping cells inside a coarser cell.
 pub(crate) fn kernel_bitmap(
     pts: &[[f64; 3]],
-    h: &[f64],
+    h: &[[f64; 3]],
     n: u32,
     gmax: u32,
     extra: u32,
@@ -91,8 +91,8 @@ pub(crate) fn kernel_bitmap(
         .zip(h.par_chunks(1 << 14))
         .map(|(pc, hc)| {
             let mut codes: Vec<Vec<u32>> = vec![Vec::new(); nl];
-            for (p, &r) in pc.iter().zip(hc) {
-                kernel_cells(*p, r, n, gmax, extra, &mut codes, periodic);
+            for (p, r) in pc.iter().zip(hc) {
+                kernel_cells(*p, *r, n, gmax, extra, &mut codes, periodic);
             }
             codes
                 .into_iter()

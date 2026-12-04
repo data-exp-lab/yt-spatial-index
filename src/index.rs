@@ -64,6 +64,14 @@ impl<S> Index<S> {
     pub fn periodic(&self) -> [bool; 3] {
         self.data.periodic
     }
+    fn width(&self) -> [f64; 3] {
+        std::array::from_fn(|i| self.data.right_edge[i] - self.data.left_edge[i])
+    }
+
+    fn to_unit(&self, p: [f64; 3]) -> [f64; 3] {
+        let w = self.width();
+        std::array::from_fn(|i| (p[i] - self.data.left_edge[i]) / w[i])
+    }
     fn into_state<T>(self) -> Index<T> {
         Index {
             data: self.data,
@@ -139,7 +147,14 @@ impl Index<Building> {
             }
         }
         let n = self.data.order;
-        let mut keys: Vec<u32> = pts
+        let pnorm = pts.par_iter().map(|&p| self.to_unit(p)).collect::<Vec<_>>();
+        let w = self.width();
+        let hnorm: Option<Vec<[f64; 3]>> = hsml.map(|h| {
+            h.iter()
+                .map(|&r| [r / w[0], r / w[1], r / w[2]])
+                .collect::<Vec<_>>()
+        });
+        let mut keys: Vec<u32> = pnorm
             .par_iter()
             .map(|p| morton(cell(p[0], n), cell(p[1], n), cell(p[2], n)) as u32)
             .collect();
@@ -148,10 +163,10 @@ impl Index<Building> {
         let mut pb = RoaringBitmap::from_sorted_iter(keys).unwrap();
         pb.optimize();
         *self.data.prim.entry((chunk, ptype.clone())).or_default() |= pb;
-        if let Some(h) = hsml {
+        if let Some(hn) = &hnorm {
             let kb = kernel_bitmap(
-                pts,
-                h,
+                &pnorm,
+                hn,
                 n,
                 self.data.kernel_order,
                 self.data.kernel_extra,

@@ -31,7 +31,7 @@ fn box_classify() {
 fn sphere_classify() {
     let sel = Sel::Sphere {
         c: [0.5; 3],
-        r: 0.2,
+        r: [0.2; 3],
         periodic: NONPER,
     };
     assert_eq!(sel.classify([0.45; 3], [0.55; 3]), (true, false), "inside");
@@ -45,12 +45,12 @@ fn periodic_sphere_classify_sees_images() {
     let node = ([0.9, 0.45, 0.45], [1.0, 0.55, 0.55]);
     let per = Sel::Sphere {
         c,
-        r: 0.1,
+        r: [0.1; 3],
         periodic: PER,
     };
     let non = Sel::Sphere {
         c,
-        r: 0.1,
+        r: [0.1; 3],
         periodic: NONPER,
     };
     assert!(
@@ -131,7 +131,7 @@ fn sphere_covers_points_inside_nonperiodic() {
         let b = selector_bitmap(
             &Sel::Sphere {
                 c,
-                r,
+                r: [r; 3],
                 periodic: NONPER,
             },
             n,
@@ -156,7 +156,7 @@ fn sphere_covers_points_inside_periodic() {
         let b = selector_bitmap(
             &Sel::Sphere {
                 c,
-                r,
+                r: [r; 3],
                 periodic: PER,
             },
             n,
@@ -174,7 +174,7 @@ fn small_sphere_excludes_far_cells() {
     let b = selector_bitmap(
         &Sel::Sphere {
             c: [0.5; 3],
-            r: 0.05,
+            r: [0.05; 3],
             periodic: PER,
         },
         6,
@@ -193,7 +193,7 @@ fn periodic_sphere_wraps_only_on_periodic_axes() {
         selector_bitmap(
             &Sel::Sphere {
                 c,
-                r: 0.05,
+                r: [0.05; 3],
                 periodic,
             },
             7,
@@ -219,7 +219,7 @@ fn small_budget_is_a_superset() {
         let r = rng.range(0.01, 0.2);
         let sel = Sel::Sphere {
             c,
-            r,
+            r: [r; 3],
             periodic: PER,
         };
         let exact = selector_bitmap(&sel, 8, BUDGET);
@@ -233,7 +233,7 @@ fn higher_order_is_no_coarser() {
     // the same sphere at order 8 covers no more volume than at order 5
     let sel = Sel::Sphere {
         c: [0.4, 0.6, 0.5],
-        r: 0.1,
+        r: [0.1; 3],
         periodic: PER,
     };
     let coarse = selector_bitmap(&sel, 5, BUDGET);
@@ -245,4 +245,89 @@ fn higher_order_is_no_coarser() {
     for k in fine.iter().step_by(31) {
         assert!(coarse.contains(k >> 9));
     }
+}
+
+// ------------------------------------------------------------------ ellipsoids
+//
+// A code-unit sphere in a non-cubic domain is an ellipsoid in normalized
+// units: radii r / width per axis.
+
+#[test]
+fn ellipsoid_classify() {
+    let sel = Sel::Sphere {
+        c: [0.5; 3],
+        r: [0.4, 0.1, 0.1],
+        periodic: NONPER,
+    };
+    // far along x but still inside: (0.35/0.4)^2 + 2 (0.02/0.1)^2 < 1
+    assert_eq!(
+        sel.classify([0.8, 0.48, 0.48], [0.85, 0.52, 0.52]),
+        (true, false)
+    );
+    // only 0.15 away along y, but that is 1.5 y-radii: outside
+    assert_eq!(
+        sel.classify([0.5, 0.65, 0.5], [0.55, 0.7, 0.55]),
+        (false, true)
+    );
+    // straddles the x tip at 0.9
+    assert_eq!(
+        sel.classify([0.85, 0.45, 0.45], [0.95, 0.55, 0.55]),
+        (false, false)
+    );
+}
+
+#[test]
+fn ellipsoid_covers_points_inside() {
+    let mut rng = Rng::new(14);
+    let n = 7;
+    for periodic in [PER, NONPER] {
+        for _ in 0..20 {
+            let c = rng.point();
+            let r = [
+                rng.range(0.01, 0.3),
+                rng.range(0.01, 0.3),
+                rng.range(0.01, 0.3),
+            ];
+            let b = selector_bitmap(&Sel::Sphere { c, r, periodic }, n, BUDGET);
+            for _ in 0..200 {
+                let u = rng.in_ball([0.0; 3], 1.0);
+                let q = [0, 1, 2].map(|ax| c[ax] + r[ax] * u[ax]);
+                let q = if periodic == PER { wrap(q) } else { q };
+                if in_domain(q) {
+                    assert!(b.contains(key(q, n)), "c {c:?} r {r:?} q {q:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ellipsoid_excludes_cells_outside_its_short_axis() {
+    let sel = Sel::Sphere {
+        c: [0.5; 3],
+        r: [0.4, 0.05, 0.05],
+        periodic: NONPER,
+    };
+    let b = selector_bitmap(&sel, 6, BUDGET);
+    assert!(
+        b.contains(key([0.85, 0.5, 0.5], 6)),
+        "long axis reaches 0.9"
+    );
+    assert!(
+        !b.contains(key([0.5, 0.7, 0.5], 6)),
+        "short axis stops at 0.55"
+    );
+}
+
+#[test]
+fn ellipsoid_wraps_only_on_periodic_axes() {
+    let c = [0.02, 0.02, 0.5];
+    let r = [0.05, 0.1, 0.05];
+    let sel = |periodic| selector_bitmap(&Sel::Sphere { c, r, periodic }, 7, BUDGET);
+    let wrapped_x = key([0.99, 0.02, 0.5], 7);
+    let wrapped_y = key([0.02, 0.95, 0.5], 7);
+    let only_y = sel([false, true, true]);
+    assert!(!only_y.contains(wrapped_x) && only_y.contains(wrapped_y));
+    let only_x = sel([true, false, true]);
+    assert!(only_x.contains(wrapped_x) && !only_x.contains(wrapped_y));
 }

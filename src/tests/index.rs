@@ -1,7 +1,6 @@
 use super::{blob, Rng};
 use crate::error::Error;
-use crate::index::{Builder, Finalized, Index};
-use crate::select::Sel;
+use crate::index::{Builder, Finalized};
 
 const BUDGET: usize = 65536;
 const HEADER: usize = 8 + 3 * 4 + 6 * 8 + 4; // magic, orders, edges, flags
@@ -9,13 +8,27 @@ const HEADER: usize = 8 + 3 * 4 + 6 * 8 + 4; // magic, orders, edges, flags
 const BUILT_NAME_BYTES: usize = 4 * 2 + 4 * 3 + 4 * 3;
 const UNIT_HEADER: usize = 4 + 1 + 1 + 8; // chunk, name length, kind, len (+ the name)
 
-fn new(periodic: [bool; 3]) -> Builder {
-    Builder::new(8, 6, 2, [-1.0, -2.0, -3.0], [1.0, 2.0, 3.0], periodic).unwrap()
+/// A non-cubic domain (widths 2, 4, 6) for the header and round-trip tests.
+const LEFT: [f64; 3] = [-1.0, -2.0, -3.0];
+const RIGHT: [f64; 3] = [1.0, 2.0, 3.0];
+
+fn new_in(left: [f64; 3], right: [f64; 3], periodic: [bool; 3]) -> Builder {
+    Builder::new(8, 6, 2, left, right, periodic).unwrap()
 }
 
-/// An empty, finalized index.
+/// The unit cube, where code units and normalized units coincide.
+fn new(periodic: [bool; 3]) -> Builder {
+    new_in([0.0; 3], [1.0; 3], periodic)
+}
+
+/// An empty, finalized index on LEFT..RIGHT.
 fn empty(periodic: [bool; 3]) -> Finalized {
-    new(periodic).finalize(None)
+    new_in(LEFT, RIGHT, periodic).finalize(None)
+}
+
+/// Normalized point -> code units for the domain left..right.
+fn to_code(p: [f64; 3], left: [f64; 3], right: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|ax| left[ax] + p[ax] * (right[ax] - left[ax]))
 }
 
 fn expect_err<T>(r: Result<T, Error>) -> Error {
@@ -34,13 +47,26 @@ const CENTRES: [[f64; 3]; 4] = [
 
 /// Four well-separated chunks, each with "dm" (no hsml) and "gas" (hsml).
 /// Units in file order: (0, dm), (0, gas), (1, dm), ...; kernels (c, gas).
+/// Built in the unit cube; `built_in` maps the same particles onto another domain.
 fn built(periodic: [bool; 3]) -> Builder {
+    built_in([0.0; 3], [1.0; 3], periodic)
+}
+
+fn built_in(left: [f64; 3], right: [f64; 3], periodic: [bool; 3]) -> Builder {
     let mut rng = Rng::new(30);
-    let mut ix = new(periodic);
+    let mut ix = new_in(left, right, periodic);
+    let code = |pts: Vec<[f64; 3]>| -> Vec<[f64; 3]> {
+        pts.into_iter().map(|p| to_code(p, left, right)).collect()
+    };
+    let wmin = (0..3)
+        .map(|ax| right[ax] - left[ax])
+        .fold(f64::INFINITY, f64::min);
     for (c, centre) in CENTRES.iter().enumerate() {
-        let dm = blob(&mut rng, *centre, 0.05, 2000);
-        let gas = blob(&mut rng, *centre, 0.05, 2000);
-        let h: Vec<f64> = (0..gas.len()).map(|_| rng.range(0.001, 0.01)).collect();
+        let dm = code(blob(&mut rng, *centre, 0.05, 2000));
+        let gas = code(blob(&mut rng, *centre, 0.05, 2000));
+        let h: Vec<f64> = (0..gas.len())
+            .map(|_| wmin * rng.range(0.001, 0.01))
+            .collect();
         ix.add(c as u32, "dm".into(), &dm, None).unwrap();
         ix.add(c as u32, "gas".into(), &gas, Some(&h)).unwrap();
     }
@@ -50,14 +76,6 @@ fn built(periodic: [bool; 3]) -> Builder {
 /// `built()`, finalized without coarsening.
 fn ready(periodic: [bool; 3]) -> Finalized {
     built(periodic).finalize(None)
-}
-
-fn sphere<S>(ix: &Index<S>, c: [f64; 3], r: f64) -> Sel {
-    Sel::Sphere {
-        c,
-        r,
-        periodic: ix.periodic(),
-    }
 }
 
 // ------------------------------------------------------------------ construction
@@ -170,7 +188,7 @@ fn add_empty_is_fine() {
 fn small_sphere_selects_only_its_chunk() {
     let ix = ready([true; 3]);
     for (c, centre) in CENTRES.iter().enumerate() {
-        let (prim, _) = ix.select(&sphere(&ix, *centre, 0.01), BUDGET);
+        let (prim, _) = ix.select_sphere(*centre, 0.01, BUDGET);
         assert_eq!(prim.get("dm"), Some(&vec![c as u32]), "dm, chunk {c}");
         assert_eq!(prim.get("gas"), Some(&vec![c as u32]), "gas, chunk {c}");
     }
@@ -179,20 +197,14 @@ fn small_sphere_selects_only_its_chunk() {
 #[test]
 fn empty_region_selects_nothing() {
     let ix = ready([true; 3]);
-    let (prim, kern) = ix.select(&sphere(&ix, [0.5, 0.5, 0.2], 0.03), BUDGET);
+    let (prim, kern) = ix.select_sphere([0.5, 0.5, 0.2], 0.03, BUDGET);
     assert!(prim.is_empty() && kern.is_empty(), "{prim:?} {kern:?}");
 }
 
 #[test]
 fn whole_domain_selects_everything_sorted() {
     let ix = ready([true; 3]);
-    let (prim, kern) = ix.select(
-        &Sel::Box {
-            lo: [0.0; 3],
-            hi: [1.0; 3],
-        },
-        BUDGET,
-    );
+    let (prim, kern) = ix.select_box([0.0; 3], [1.0; 3], BUDGET);
     assert_eq!(prim["dm"], vec![0, 1, 2, 3]);
     assert_eq!(prim["gas"], vec![0, 1, 2, 3]);
     assert_eq!(kern["gas"], vec![0, 1, 2, 3]);
@@ -205,7 +217,7 @@ fn kernel_reaching_in_is_a_kernel_hit_not_primary() {
     ix.add(5, "gas".into(), &[[0.3, 0.5, 0.5]], Some(&[0.1]))
         .unwrap();
     let ix = ix.finalize(None);
-    let (prim, kern) = ix.select(&sphere(&ix, [0.37, 0.5, 0.5], 0.01), BUDGET);
+    let (prim, kern) = ix.select_sphere([0.37, 0.5, 0.5], 0.01, BUDGET);
     assert!(prim.is_empty(), "{prim:?}");
     assert_eq!(kern.get("gas"), Some(&vec![5]));
 }
@@ -218,7 +230,7 @@ fn periodic_index_wraps_and_nonperiodic_does_not() {
         ix.add(1, "gas".into(), &[[0.02, 0.5, 0.5]], Some(&[0.05]))
             .unwrap();
         let ix = ix.finalize(None);
-        let (prim, kern) = ix.select(&sphere(&ix, [0.98, 0.5, 0.5], 0.04), BUDGET);
+        let (prim, kern) = ix.select_sphere([0.98, 0.5, 0.5], 0.04, BUDGET);
         assert_eq!(
             prim.contains_key("dm"),
             want,
@@ -238,9 +250,9 @@ fn coarsening_only_adds_chunks() {
     let coarse = built([true; 3]).finalize(Some(3));
     let mut rng = Rng::new(33);
     for _ in 0..50 {
-        let sel = sphere(&fine, rng_point(&mut rng), rng.range(0.005, 0.2));
-        let (fp, fk) = fine.select(&sel, BUDGET);
-        let (cp, ck) = coarse.select(&sel, BUDGET);
+        let (c, r) = (rng_point(&mut rng), rng.range(0.005, 0.2));
+        let (fp, fk) = fine.select_sphere(c, r, BUDGET);
+        let (cp, ck) = coarse.select_sphere(c, r, BUDGET);
         for (t, chunks) in &fp {
             for c in chunks {
                 assert!(cp[t].contains(c), "lost chunk {c} of ptype {t}");
@@ -319,7 +331,7 @@ fn stats_counts_units() {
 
 #[test]
 fn round_trip_keeps_everything() {
-    let ix = built([true, false, true]).finalize(Some(3));
+    let ix = built_in(LEFT, RIGHT, [true, false, true]).finalize(Some(3));
     let bytes = ix.to_bytes();
     let back = Finalized::from_bytes(&bytes).unwrap();
     assert_eq!(back.to_bytes(), bytes);
@@ -333,8 +345,12 @@ fn round_trip_keeps_everything() {
     assert_eq!(back.periodic(), [true, false, true]);
     let mut rng = Rng::new(34);
     for _ in 0..20 {
-        let sel = sphere(&ix, rng_point(&mut rng), rng.range(0.005, 0.2));
-        assert_eq!(ix.select(&sel, BUDGET), back.select(&sel, BUDGET));
+        let c = to_code(rng_point(&mut rng), LEFT, RIGHT);
+        let r = rng.range(0.01, 0.5);
+        assert_eq!(
+            ix.select_sphere(c, r, BUDGET),
+            back.select_sphere(c, r, BUDGET)
+        );
     }
 }
 

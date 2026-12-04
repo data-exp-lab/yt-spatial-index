@@ -4,6 +4,7 @@
 //! serializing; `Finalized::from_bytes` loads a saved index.
 
 mod coarsen;
+mod domain;
 mod format;
 mod index;
 mod kernel;
