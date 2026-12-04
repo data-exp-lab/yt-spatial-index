@@ -18,7 +18,12 @@ fn expect_err<T>(r: Result<T, Error>) -> Error {
     }
 }
 
-const CENTRES: [[f64; 3]; 4] = [[0.2, 0.2, 0.2], [0.75, 0.25, 0.6], [0.4, 0.8, 0.8], [0.8, 0.7, 0.2]];
+const CENTRES: [[f64; 3]; 4] = [
+    [0.2, 0.2, 0.2],
+    [0.75, 0.25, 0.6],
+    [0.4, 0.8, 0.8],
+    [0.8, 0.7, 0.2],
+];
 
 /// Four well-separated chunks, each with ptype 0 (no hsml) and ptype 1 (hsml).
 fn built(periodic: [bool; 3]) -> Index {
@@ -35,7 +40,11 @@ fn built(periodic: [bool; 3]) -> Index {
 }
 
 fn sphere(ix: &Index, c: [f64; 3], r: f64) -> Sel {
-    Sel::Sphere { c, r, periodic: ix.periodic }
+    Sel::Sphere {
+        c,
+        r,
+        periodic: ix.periodic,
+    }
 }
 
 // ------------------------------------------------------------------ construction
@@ -68,7 +77,7 @@ fn add_rejects_mismatched_hsml_and_adds_nothing() {
     let mut ix = new([true; 3]);
     let pts = [[0.1; 3], [0.2; 3], [0.3; 3]];
     let e = expect_err(ix.add(0, 1, &pts, Some(&[0.01, 0.01])));
-    assert!(matches!(e, Error::HsmlLength { hsml: 2, pos: 3 }), "{e}");
+    assert!(matches!(e, Error::HsmlLength { hsml: 2, pts: 3 }), "{e}");
     assert_eq!(ix.stats().units_primary, 0);
 }
 
@@ -124,7 +133,11 @@ fn add_order_does_not_matter() {
 }
 
 fn rng_point(rng: &mut Rng) -> [f64; 3] {
-    [rng.range(0.1, 0.9), rng.range(0.1, 0.9), rng.range(0.1, 0.9)]
+    [
+        rng.range(0.1, 0.9),
+        rng.range(0.1, 0.9),
+        rng.range(0.1, 0.9),
+    ]
 }
 
 #[test]
@@ -157,7 +170,13 @@ fn empty_region_selects_nothing() {
 #[test]
 fn whole_domain_selects_everything_sorted() {
     let ix = built([true; 3]);
-    let (prim, kern) = ix.select(&Sel::Box { lo: [0.0; 3], hi: [1.0; 3] }, BUDGET);
+    let (prim, kern) = ix.select(
+        &Sel::Box {
+            lo: [0.0; 3],
+            hi: [1.0; 3],
+        },
+        BUDGET,
+    );
     assert_eq!(prim[&0], vec![0, 1, 2, 3]);
     assert_eq!(prim[&1], vec![0, 1, 2, 3]);
     assert_eq!(kern[&1], vec![0, 1, 2, 3]);
@@ -180,7 +199,11 @@ fn periodic_index_wraps_and_nonperiodic_does_not() {
         ix.add(0, 0, &[[0.01, 0.5, 0.5]], None).unwrap();
         ix.add(1, 1, &[[0.02, 0.5, 0.5]], Some(&[0.05])).unwrap();
         let (prim, kern) = ix.select(&sphere(&ix, [0.98, 0.5, 0.5], 0.04), BUDGET);
-        assert_eq!(prim.contains_key(&0), want, "primary, periodic={periodic:?}");
+        assert_eq!(
+            prim.contains_key(&0),
+            want,
+            "primary, periodic={periodic:?}"
+        );
         assert_eq!(kern.contains_key(&1), want, "kernel, periodic={periodic:?}");
     }
 }
@@ -221,7 +244,11 @@ fn header_layout() {
     assert_eq!(&b[..8], b"YTSI0002");
     let u32_at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
     let f64_at = |o: usize| f64::from_le_bytes(b[o..o + 8].try_into().unwrap());
-    assert_eq!((u32_at(8), u32_at(12), u32_at(16)), (8, 6, 2), "order, kernel_order, extra");
+    assert_eq!(
+        (u32_at(8), u32_at(12), u32_at(16)),
+        (8, 6, 2),
+        "order, kernel_order, extra"
+    );
     let edges: Vec<f64> = (0..6).map(|i| f64_at(20 + 8 * i)).collect();
     assert_eq!(edges, [-1.0, -2.0, -3.0, 1.0, 2.0, 3.0]);
     assert_eq!(u32_at(68), 0b101, "periodic flags, bit i = axis i");
@@ -288,15 +315,31 @@ fn round_trip_keeps_stats() {
     let back = Index::from_bytes(&ix.to_bytes()).unwrap();
     let (a, b) = (ix.stats(), back.stats());
     assert_eq!(
-        (a.units_primary, a.units_kernel, a.card_primary, a.card_kernel),
-        (b.units_primary, b.units_kernel, b.card_primary, b.card_kernel)
+        (
+            a.units_primary,
+            a.units_kernel,
+            a.card_primary,
+            a.card_kernel
+        ),
+        (
+            b.units_primary,
+            b.units_kernel,
+            b.card_primary,
+            b.card_kernel
+        )
     );
 }
 
 #[test]
 fn bad_magic() {
-    assert!(matches!(expect_err(Index::from_bytes(b"")), Error::BadMagic));
-    assert!(matches!(expect_err(Index::from_bytes(b"YTSI00")), Error::BadMagic));
+    assert!(matches!(
+        expect_err(Index::from_bytes(b"")),
+        Error::BadMagic
+    ));
+    assert!(matches!(
+        expect_err(Index::from_bytes(b"YTSI00")),
+        Error::BadMagic
+    ));
     let mut b = new([true; 3]).to_bytes();
     b[7] = b'1'; // YTSI0001: the old format
     assert!(matches!(expect_err(Index::from_bytes(&b)), Error::BadMagic));
@@ -327,28 +370,40 @@ fn truncation_anywhere_never_panics() {
 fn trailing_partial_unit_is_truncated() {
     let mut b = built([true; 3]).to_bytes();
     b.extend_from_slice(&[1, 2, 3]);
-    assert!(matches!(expect_err(Index::from_bytes(&b)), Error::Truncated));
+    assert!(matches!(
+        expect_err(Index::from_bytes(&b)),
+        Error::Truncated
+    ));
 }
 
 #[test]
 fn unknown_flag_bits_are_rejected() {
     let mut b = new([true; 3]).to_bytes();
     b[68..72].copy_from_slice(&0b1111u32.to_le_bytes());
-    assert!(matches!(expect_err(Index::from_bytes(&b)), Error::BadFlags(0b1111)));
+    assert!(matches!(
+        expect_err(Index::from_bytes(&b)),
+        Error::BadFlags(0b1111)
+    ));
 }
 
 #[test]
 fn order_above_10_in_file_is_rejected() {
     let mut b = new([true; 3]).to_bytes();
     b[8..12].copy_from_slice(&11u32.to_le_bytes());
-    assert!(matches!(expect_err(Index::from_bytes(&b)), Error::BadOrder(11)));
+    assert!(matches!(
+        expect_err(Index::from_bytes(&b)),
+        Error::BadOrder(11)
+    ));
 }
 
 #[test]
 fn unknown_unit_kind_is_rejected() {
     let mut b = built([true; 3]).to_bytes();
     b[HEADER + 5] = 2; // kind byte of the first unit
-    assert!(matches!(expect_err(Index::from_bytes(&b)), Error::BadKind(2)));
+    assert!(matches!(
+        expect_err(Index::from_bytes(&b)),
+        Error::BadKind(2)
+    ));
 }
 
 #[test]
@@ -356,14 +411,17 @@ fn corrupt_roaring_data_is_rejected() {
     let mut b = built([true; 3]).to_bytes();
     let start = HEADER + UNIT_HEADER;
     b[start..start + 4].copy_from_slice(&[0xFF; 4]); // the Roaring cookie
-    assert!(matches!(expect_err(Index::from_bytes(&b)), Error::Roaring(_)));
+    assert!(matches!(
+        expect_err(Index::from_bytes(&b)),
+        Error::Roaring(_)
+    ));
 }
 
 // ------------------------------------------------------------------ errors
 
 #[test]
 fn errors_are_std_errors_with_useful_messages() {
-    let e = Error::HsmlLength { hsml: 2, pos: 3 };
+    let e = Error::HsmlLength { hsml: 2, pts: 3 };
     let msg = e.to_string();
     assert!(msg.contains('2') && msg.contains('3'), "{msg}");
     let dyn_err: &dyn std::error::Error = &e;

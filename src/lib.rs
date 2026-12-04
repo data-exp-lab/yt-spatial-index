@@ -204,3 +204,6 @@ impl From<Error> for PyErr {
         PyValueError::new_err(e.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests;
