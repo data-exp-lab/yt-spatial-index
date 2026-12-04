@@ -21,3 +21,10 @@ pub(crate) fn take_u64_le(rest: &mut &[u8]) -> Result<u64, Error> {
 pub(crate) fn take_f64_le(rest: &mut &[u8]) -> Result<f64, Error> {
     Ok(f64::from_le_bytes(take(rest, 8)?.try_into().unwrap()))
 }
+
+pub(crate) fn take_str<'a>(rest: &mut &'a [u8]) -> Result<&'a str, Error> {
+    let n = take(rest, 1)?[0] as usize;
+    let bytes = take(rest, n)?;
+    std::str::from_utf8(bytes)
+        .map_err(|_| Error::BadName(String::from_utf8_lossy(bytes).into_owned()))
+}

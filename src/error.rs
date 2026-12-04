@@ -7,6 +7,7 @@ pub(crate) enum Error {
     BadKind(u8),
     Roaring(String),
     HsmlLength { hsml: usize, pts: usize },
+    BadName(String),
 }
 
 impl std::fmt::Display for Error {
@@ -21,6 +22,7 @@ impl std::fmt::Display for Error {
             Self::HsmlLength { hsml, pts } => {
                 write!(f, "hsml length {hsml} does not match points length {pts}")
             }
+            Self::BadName(s) => write!(f, "bad name (not valid UTF-8): {}", s),
         }
     }
 }

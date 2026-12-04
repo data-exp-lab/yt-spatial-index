@@ -1,6 +1,6 @@
 use crate::coarsen::coarsen_units;
 use crate::error::Error;
-use crate::format::{take, take_f64_le, take_u32_le, take_u64_le};
+use crate::format::{take, take_f64_le, take_str, take_u32_le, take_u64_le};
 use crate::kernel::kernel_bitmap;
 use crate::morton::{cell, morton};
 use crate::select::{selector_bitmap, Sel};
@@ -8,12 +8,12 @@ use rayon::prelude::*;
 use roaring::RoaringBitmap;
 use std::collections::BTreeMap;
 
-pub(crate) type Unit = (u32, u8); // (chunk, ptype)
+pub(crate) type Unit = (u32, String); // (chunk, ptype)
 
 pub(crate) struct Index {
     pub order: u32,
     pub kernel_order: u32,
-    pub extra: u32,
+    pub kernel_extra: u32,
     pub left_edge: [f64; 3],
     pub right_edge: [f64; 3],
     pub periodic: [bool; 3],
@@ -32,7 +32,7 @@ pub(crate) struct Stats {
     pub containers_kernel: u64,
 }
 
-pub(crate) type Hits = BTreeMap<u8, Vec<u32>>; // ptype -> chunks
+pub(crate) type Hits = BTreeMap<String, Vec<u32>>; // ptype -> chunks
 
 impl Index {
     pub fn new(
@@ -49,7 +49,7 @@ impl Index {
         Ok(Self {
             order,
             kernel_order: kernel_order.min(order),
-            extra,
+            kernel_extra: extra,
             left_edge,
             right_edge,
             periodic,
@@ -60,7 +60,7 @@ impl Index {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf: Vec<u8> = Vec::new();
         buf.extend_from_slice(b"YTSI0002");
-        for v in [self.order, self.kernel_order, self.extra] {
+        for v in [self.order, self.kernel_order, self.kernel_extra] {
             buf.extend_from_slice(&v.to_le_bytes());
         }
         for v in self.left_edge.iter().chain(self.right_edge.iter()) {
@@ -73,7 +73,8 @@ impl Index {
         for (kind, m) in [(0u8, &self.prim), (1u8, &self.kernel)] {
             for (u, b) in m {
                 buf.extend_from_slice(&u.0.to_le_bytes());
-                buf.push(u.1);
+                buf.push(u.1.len() as u8);
+                buf.extend_from_slice(u.1.as_bytes());
                 buf.push(kind);
                 buf.extend_from_slice(&(b.serialized_size() as u64).to_le_bytes());
                 b.serialize_into(&mut buf).unwrap();
@@ -108,14 +109,15 @@ impl Index {
         // kind are the types they are, but I suppose that's OK.
         while !rest.is_empty() {
             let chunk = take_u32_le(&mut rest)?;
-            let ptype = take(&mut rest, 1)?[0];
+            let ptype = take_str(&mut rest)?;
             let kind = take(&mut rest, 1)?[0];
             let len = take_u64_le(&mut rest)? as usize;
+            let unit = (chunk, ptype.to_owned());
             let b = RoaringBitmap::deserialize_from(take(&mut rest, len)?)
                 .map_err(|e| Error::Roaring(e.to_string()))?;
             match kind {
-                0 => ix.prim.insert((chunk, ptype), b),
-                1 => ix.kernel.insert((chunk, ptype), b),
+                0 => ix.prim.insert(unit, b),
+                1 => ix.kernel.insert(unit, b),
                 _ => return Err(Error::BadKind(kind)),
             };
         }
@@ -125,7 +127,7 @@ impl Index {
     pub fn add(
         &mut self,
         chunk: u32,
-        ptype: u8,
+        ptype: String,
         pts: &[[f64; 3]],
         hsml: Option<&[f64]>,
     ) -> Result<(), Error> {
@@ -146,9 +148,16 @@ impl Index {
         keys.dedup();
         let mut pb = RoaringBitmap::from_sorted_iter(keys).unwrap();
         pb.optimize();
-        *self.prim.entry((chunk, ptype)).or_default() |= pb;
+        *self.prim.entry((chunk, ptype.clone())).or_default() |= pb;
         if let Some(h) = hsml {
-            let kb = kernel_bitmap(pts, h, n, self.kernel_order, self.extra, self.periodic);
+            let kb = kernel_bitmap(
+                pts,
+                h,
+                n,
+                self.kernel_order,
+                self.kernel_extra,
+                self.periodic,
+            );
             *self.kernel.entry((chunk, ptype)).or_default() |= kb;
         }
         Ok(())
@@ -169,14 +178,14 @@ impl Index {
     pub fn select(&self, sel: &Sel, budget: usize) -> (Hits, Hits) {
         let q = selector_bitmap(sel, self.order, budget);
         let hit = |m: &BTreeMap<Unit, RoaringBitmap>| {
-            let v: Vec<Unit> = m
+            let v: Vec<&Unit> = m
                 .par_iter()
                 .filter(|(_, bm)| !bm.is_disjoint(&q))
-                .map(|(u, _)| *u)
+                .map(|(u, _)| u)
                 .collect();
-            let mut out: BTreeMap<u8, Vec<u32>> = BTreeMap::new();
+            let mut out: BTreeMap<String, Vec<u32>> = BTreeMap::new();
             for (c, t) in v {
-                out.entry(t).or_default().push(c);
+                out.entry(t.clone()).or_default().push(*c);
             }
             out
         };

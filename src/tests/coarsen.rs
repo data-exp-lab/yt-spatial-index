@@ -5,7 +5,11 @@ use roaring::RoaringBitmap;
 use super::{blob, key, Rng};
 use crate::coarsen::coarsen_units;
 
-type Units = BTreeMap<(u32, u8), RoaringBitmap>; // (chunk, ptype) -> keys
+type Units = BTreeMap<(u32, String), RoaringBitmap>; // (chunk, ptype) -> keys
+
+fn unit(chunk: u32, ptype: &str) -> (u32, String) {
+    (chunk, ptype.to_string())
+}
 
 const N: u32 = 7;
 
@@ -13,40 +17,40 @@ fn keys_of(pts: &[[f64; 3]]) -> RoaringBitmap {
     pts.iter().map(|&p| key(p, N)).collect()
 }
 
-/// Three well-separated ptype-0 blobs, plus a ptype-1 blob sitting on top of
+/// Three well-separated "dm" blobs, plus a "gas" blob sitting on top of
 /// chunk 0's region.
 fn units() -> Units {
     let mut rng = Rng::new(20);
     let mut u = Units::new();
     u.insert(
-        (0, 0),
+        unit(0, "dm"),
         keys_of(&blob(&mut rng, [0.2, 0.2, 0.2], 0.08, 3000)),
     );
     u.insert(
-        (1, 0),
+        unit(1, "dm"),
         keys_of(&blob(&mut rng, [0.7, 0.3, 0.6], 0.08, 3000)),
     );
     u.insert(
-        (2, 0),
+        unit(2, "dm"),
         keys_of(&blob(&mut rng, [0.4, 0.8, 0.8], 0.08, 3000)),
     );
     u.insert(
-        (3, 1),
+        unit(3, "gas"),
         keys_of(&blob(&mut rng, [0.2, 0.2, 0.2], 0.08, 3000)),
     );
     u
 }
 
-/// Two ptype-0 blobs that overlap.
+/// Two "dm" blobs that overlap.
 fn overlapping() -> Units {
     let mut rng = Rng::new(21);
     let mut u = Units::new();
     u.insert(
-        (0, 0),
+        unit(0, "dm"),
         keys_of(&blob(&mut rng, [0.45, 0.5, 0.5], 0.1, 4000)),
     );
     u.insert(
-        (1, 0),
+        unit(1, "dm"),
         keys_of(&blob(&mut rng, [0.55, 0.5, 0.5], 0.1, 4000)),
     );
     u
@@ -97,10 +101,10 @@ fn claimed_blocks_are_exclusive_within_a_ptype() {
 fn ptypes_coarsen_independently() {
     let with = coarsen_units(units(), N, 3, 0.0);
     let mut alone = units();
-    alone.remove(&(3, 1));
+    alone.remove(&unit(3, "gas"));
     let without = coarsen_units(alone, N, 3, 0.0);
     for c in 0..3 {
-        assert_eq!(with[&(c, 0)], without[&(c, 0)], "chunk {c}");
+        assert_eq!(with[&unit(c, "dm")], without[&unit(c, "dm")], "chunk {c}");
     }
 }
 
@@ -126,9 +130,9 @@ fn lmin_equal_to_order_changes_nothing() {
 #[test]
 fn a_lone_unit_with_lmin_zero_claims_the_whole_domain() {
     let mut u = Units::new();
-    u.insert((0, 0), [5u32, 6, 1000].into_iter().collect());
+    u.insert(unit(0, "dm"), [5u32, 6, 1000].into_iter().collect());
     let after = coarsen_units(u, N, 0, 0.0);
-    assert_eq!(after[&(0, 0)].len(), 1 << (3 * N));
+    assert_eq!(after[&unit(0, "dm")].len(), 1 << (3 * N));
 }
 
 #[test]
@@ -136,14 +140,14 @@ fn blocks_are_no_coarser_than_lmin() {
     // two units in opposite corners; with lmin = 1 neither may take more
     // than its own octant
     let mut u = Units::new();
-    u.insert((0, 0), [key([0.1; 3], N)].into_iter().collect());
-    u.insert((1, 0), [key([0.9; 3], N)].into_iter().collect());
+    u.insert(unit(0, "dm"), [key([0.1; 3], N)].into_iter().collect());
+    u.insert(unit(1, "dm"), [key([0.9; 3], N)].into_iter().collect());
     let after = coarsen_units(u, N, 1, 0.0);
     let octant = 1u64 << (3 * (N - 1));
-    assert_eq!(after[&(0, 0)].len(), octant);
-    assert_eq!(after[&(0, 0)].min(), Some(0));
-    assert_eq!(after[&(1, 0)].len(), octant);
-    assert_eq!(after[&(1, 0)].max(), Some((1 << (3 * N)) - 1));
+    assert_eq!(after[&unit(0, "dm")].len(), octant);
+    assert_eq!(after[&unit(0, "dm")].min(), Some(0));
+    assert_eq!(after[&unit(1, "dm")].len(), octant);
+    assert_eq!(after[&unit(1, "dm")].max(), Some((1 << (3 * N)) - 1));
 }
 
 #[test]

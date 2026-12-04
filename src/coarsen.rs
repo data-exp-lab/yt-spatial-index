@@ -12,9 +12,9 @@ pub(crate) fn coarsen_units(
     lmin: u32,
     min_fill: f64,
 ) -> BTreeMap<Unit, RoaringBitmap> {
-    let mut by_type: BTreeMap<u8, Vec<(Unit, RoaringBitmap)>> = BTreeMap::new();
-    for (u, b) in prim {
-        by_type.entry(u.1).or_default().push((u, b));
+    let mut by_type: BTreeMap<String, Vec<(Unit, RoaringBitmap)>> = BTreeMap::new();
+    for ((r, t), b) in prim {
+        by_type.entry(t.clone()).or_default().push(((r, t), b));
     }
     let mut out = BTreeMap::new();
     for (_, units) in by_type {
@@ -83,7 +83,7 @@ pub(crate) fn coarsen_units(
                 }
                 insert_intervals(&mut r, iv);
                 r.optimize();
-                (*u, r)
+                (u.clone(), r)
             })
             .collect();
         out.extend(res);

@@ -33,16 +33,23 @@ struct PyIndex {
 #[pymethods]
 impl PyIndex {
     #[new]
-    #[pyo3(signature = (order=10, kernel_order=9, extra=1, left_edge = [0.0, 0.0, 0.0], right_edge  = [1.0, 1.0, 1.0], periodic=[true, true, true]))]
+    #[pyo3(signature = (left_edge = [0.0, 0.0, 0.0], right_edge  = [1.0, 1.0, 1.0], periodic=[true, true, true], order=10, kernel_order=9, kernel_extra=1))]
     fn new(
-        order: u32,
-        kernel_order: u32,
-        extra: u32,
         left_edge: [f64; 3],
         right_edge: [f64; 3],
         periodic: [bool; 3],
+        order: u32,
+        kernel_order: u32,
+        kernel_extra: u32,
     ) -> PyResult<Self> {
-        let inner = Index::new(order, kernel_order, extra, left_edge, right_edge, periodic)?;
+        let inner = Index::new(
+            order,
+            kernel_order,
+            kernel_extra,
+            left_edge,
+            right_edge,
+            periodic,
+        )?;
         Ok(Self { inner })
     }
 
@@ -94,7 +101,7 @@ impl PyIndex {
         &mut self,
         py: Python<'_>,
         chunk: u32,
-        ptype: u8,
+        ptype: String,
         pos: PyReadonlyArray2<f64>,
         hsml: Option<PyReadonlyArray1<f64>>,
     ) -> PyResult<()> {
