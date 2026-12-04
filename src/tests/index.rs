@@ -712,3 +712,54 @@ fn coarsening_only_touches_primary_sets() {
     assert_eq!(fine.serialized_kernel, coarse.serialized_kernel);
     assert_eq!(fine.card_kernel, coarse.card_kernel);
 }
+
+// ------------------------------------------------------------------ ptypes, nchunks
+
+#[test]
+fn ptypes_are_sorted_and_distinct() {
+    let mut ix = new([true; 3]);
+    for (c, t) in [(0, "stars"), (1, "dm"), (0, "gas"), (2, "dm"), (1, "gas")] {
+        ix.add(c, t.into(), &[[0.5; 3]], None).unwrap();
+    }
+    assert_eq!(ix.ptypes(), ["dm", "gas", "stars"]);
+    assert_eq!(ix.finalize(Some(3)).ptypes(), ["dm", "gas", "stars"]);
+}
+
+#[test]
+fn empty_index_has_no_ptypes_or_chunks() {
+    let ix = new([true; 3]);
+    assert!(ix.ptypes().is_empty());
+    assert_eq!(ix.nchunks(), 0);
+}
+
+#[test]
+fn nchunks_counts_distinct_chunk_ids_across_types() {
+    let ix = built([true; 3]);
+    assert_eq!(ix.nchunks(), 4);
+    assert_eq!(ix.finalize(Some(3)).nchunks(), 4);
+}
+
+/// A chunk counts once `add` was called for it, even with no particles;
+/// that's what yt's chunk count will be compared against.
+#[test]
+fn nchunks_counts_chunks_added_with_no_particles() {
+    for coarsen in [None, Some(3)] {
+        let mut ix = built([true; 3]);
+        ix.add(9, "dm".into(), &[], None).unwrap();
+        ix.add(10, "gas".into(), &[], Some(&[])).unwrap();
+        assert_eq!(ix.nchunks(), 6);
+        let ix = ix.finalize(coarsen);
+        assert_eq!(ix.nchunks(), 6, "coarsen {coarsen:?}");
+        let back = Finalized::from_bytes(&ix.to_bytes()).unwrap();
+        assert_eq!(back.nchunks(), 6, "round trip, coarsen {coarsen:?}");
+    }
+}
+
+/// Chunk ids are labels, not positions: sparse ids count as they are.
+#[test]
+fn nchunks_is_a_count_not_the_largest_id() {
+    let mut ix = new([true; 3]);
+    ix.add(5, "dm".into(), &[[0.1; 3]], None).unwrap();
+    ix.add(1000, "dm".into(), &[[0.9; 3]], None).unwrap();
+    assert_eq!(ix.nchunks(), 2);
+}

@@ -13,5 +13,12 @@ numpy = "0.25"
 roaring = "0.12"
 rayon = "1.10"
 
+[features]
+# Tests for unimplemented TODO items (see TODO.md); `cargo test --features pending`.
+pending = ["pending-keys", "pending-merge", "pending-persist"]
+pending-keys = []
+pending-merge = []
+pending-persist = []
+
 [profile.release]
 debug = 1
