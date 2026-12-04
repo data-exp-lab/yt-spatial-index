@@ -1,0 +1,20 @@
+# Install once per clone:  pre-commit install
+# Run on everything:        pre-commit run --all-files
+repos:
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: cargo fmt
+        # formats the whole crate; if it changes anything the commit stops,
+        # so you can look, `git add` and commit again
+        entry: cargo fmt
+        language: system
+        types: [rust]
+        pass_filenames: false
+      - id: cargo-clippy
+        name: cargo clippy
+        # same check as CI; fails the commit on any warning
+        entry: cargo clippy --all-targets -- -D warnings
+        language: system
+        types: [rust]
+        pass_filenames: false

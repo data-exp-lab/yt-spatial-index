@@ -30,7 +30,7 @@ fn take_too_much_is_truncated_and_leaves_cursor() {
 /// The returned slice borrows the data, not the cursor, so it outlives it.
 #[test]
 fn take_result_outlives_cursor() {
-    let data = vec![7u8, 8, 9];
+    let data = [7u8, 8, 9];
     let head;
     {
         let mut rest = &data[..];
