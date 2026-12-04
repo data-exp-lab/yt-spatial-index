@@ -4,16 +4,16 @@ use roaring::RoaringBitmap;
 
 use crate::morton::{cell, insert_intervals, morton};
 
-pub const WRAP: &[f64] = &[-1.0, 0.0, 1.0];
-pub const NOWRAP: &[f64] = &[0.0];
-pub const LEFTWRAP: &[f64] = &[0.0, 1.0];
-pub const RIGHTWRAP: &[f64] = &[0.0, -1.0];
+pub(crate) const WRAP: &[f64] = &[-1.0, 0.0, 1.0];
+pub(crate) const NOWRAP: &[f64] = &[0.0];
+const LEFTWRAP: &[f64] = &[0.0, 1.0];
+const RIGHTWRAP: &[f64] = &[0.0, -1.0];
 
 /// Aligned-block cover of one kernel cube [p-r, p+r] (periodic): pushes the Morton codes of the
 /// covering cells at level l into `codes[l]`. Level: the cube is at most one cell wide at level
 /// l0, then go `extra` levels finer, capped at `gmax`.
 /// This largely follows the convention and method used in yt, where we apply shifts individually
-/// to the three spatial axes.  Note that it's also using NAN as a guard.
+/// to the three spatial axes.  Previously it used NAN as a guard but now properly shifts.
 pub(crate) fn kernel_cells(
     p: [f64; 3],
     r: f64,

@@ -17,15 +17,12 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-type Unit = (u32, u8); // (chunk, ptype)
-
 mod coarsen;
 mod error;
 mod format;
 mod index;
 mod kernel;
 mod morton;
-
 mod select;
 
 #[pyclass(name = "Index")]

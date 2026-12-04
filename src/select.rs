@@ -1,9 +1,7 @@
-use crate::kernel::NOWRAP;
+use crate::kernel::{NOWRAP, WRAP};
 use crate::morton::{insert_intervals, morton};
 use rayon::prelude::*;
 use roaring::RoaringBitmap;
-
-use crate::kernel::WRAP;
 
 pub(crate) enum Sel {
     Sphere {

@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use roaring::RoaringBitmap;
 
+use crate::index::Unit;
 use crate::morton::insert_intervals;
-use crate::Unit;
 use rayon::prelude::*;
 
 pub(crate) fn coarsen_units(

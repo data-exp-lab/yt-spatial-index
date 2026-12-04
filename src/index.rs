@@ -4,10 +4,11 @@ use crate::format::{take, take_f64_le, take_u32_le, take_u64_le};
 use crate::kernel::kernel_bitmap;
 use crate::morton::{cell, morton};
 use crate::select::{selector_bitmap, Sel};
-use crate::Unit;
 use rayon::prelude::*;
 use roaring::RoaringBitmap;
 use std::collections::BTreeMap;
+
+pub(crate) type Unit = (u32, u8); // (chunk, ptype)
 
 pub(crate) struct Index {
     pub order: u32,
