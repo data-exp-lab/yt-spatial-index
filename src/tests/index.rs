@@ -188,7 +188,7 @@ fn add_empty_is_fine() {
 fn small_sphere_selects_only_its_chunk() {
     let ix = ready([true; 3]);
     for (c, centre) in CENTRES.iter().enumerate() {
-        let (prim, _) = ix.select_sphere(*centre, 0.01, BUDGET);
+        let (prim, _) = ix.select_sphere(*centre, 0.01, BUDGET, None);
         assert_eq!(prim.get("dm"), Some(&vec![c as u32]), "dm, chunk {c}");
         assert_eq!(prim.get("gas"), Some(&vec![c as u32]), "gas, chunk {c}");
     }
@@ -197,18 +197,78 @@ fn small_sphere_selects_only_its_chunk() {
 #[test]
 fn empty_region_selects_nothing() {
     let ix = ready([true; 3]);
-    let (prim, kern) = ix.select_sphere([0.5, 0.5, 0.2], 0.03, BUDGET);
+    let (prim, kern) = ix.select_sphere([0.5, 0.5, 0.2], 0.03, BUDGET, None);
     assert!(prim.is_empty() && kern.is_empty(), "{prim:?} {kern:?}");
 }
 
 #[test]
 fn whole_domain_selects_everything_sorted() {
     let ix = ready([true; 3]);
-    let (prim, kern) = ix.select_box([0.0; 3], [1.0; 3], BUDGET);
+    let (prim, kern) = ix.select_box([0.0; 3], [1.0; 3], BUDGET, None);
     assert_eq!(prim["dm"], vec![0, 1, 2, 3]);
     assert_eq!(prim["gas"], vec![0, 1, 2, 3]);
     assert_eq!(kern["gas"], vec![0, 1, 2, 3]);
     assert!(!kern.contains_key("dm"), "dm has no kernels");
+}
+
+// ------------------------------------------------------------------ ptypes filter
+
+fn names(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn ptypes_filter_keeps_only_listed_types() {
+    let ix = ready([true; 3]);
+    let dm = names(&["dm"]);
+    let (prim, kern) = ix.select_box([0.0; 3], [1.0; 3], BUDGET, Some(&dm));
+    assert_eq!(prim.keys().collect::<Vec<_>>(), ["dm"]);
+    assert!(kern.is_empty(), "gas kernels are filtered too: {kern:?}");
+
+    let gas = names(&["gas"]);
+    let (prim, kern) = ix.select_box([0.0; 3], [1.0; 3], BUDGET, Some(&gas));
+    assert_eq!(prim.keys().collect::<Vec<_>>(), ["gas"]);
+    assert_eq!(kern["gas"], vec![0, 1, 2, 3]);
+}
+
+#[test]
+fn ptypes_filter_listing_every_type_is_no_filter() {
+    let ix = ready([true; 3]);
+    let both = names(&["gas", "dm"]); // order doesn't matter
+    for (c, r) in [([0.2, 0.2, 0.2], 0.1), ([0.6, 0.5, 0.4], 0.3)] {
+        assert_eq!(
+            ix.select_sphere(c, r, BUDGET, Some(&both)),
+            ix.select_sphere(c, r, BUDGET, None)
+        );
+    }
+}
+
+#[test]
+fn ptypes_filter_empty_or_unknown_selects_nothing() {
+    let ix = ready([true; 3]);
+    for list in [names(&[]), names(&["stars"]), names(&["DM"])] {
+        let (prim, kern) = ix.select_box([0.0; 3], [1.0; 3], BUDGET, Some(&list));
+        assert!(prim.is_empty() && kern.is_empty(), "{list:?}");
+    }
+}
+
+/// Filtering by one type gives exactly that type's entries of the unfiltered
+/// result: the filter only drops units, never changes the geometry.
+#[test]
+fn ptypes_filter_is_a_restriction_of_the_unfiltered_result() {
+    let ix = ready([true; 3]);
+    let mut rng = Rng::new(31);
+    for _ in 0..20 {
+        let c = rng.point();
+        let r = rng.range(0.01, 0.3);
+        let (all_p, all_k) = ix.select_sphere(c, r, BUDGET, None);
+        for t in ["dm", "gas"] {
+            let (p, k) = ix.select_sphere(c, r, BUDGET, Some(&names(&[t])));
+            assert_eq!(p.get(t), all_p.get(t), "primary {t} c={c:?} r={r}");
+            assert_eq!(k.get(t), all_k.get(t), "kernel {t} c={c:?} r={r}");
+            assert!(p.keys().chain(k.keys()).all(|k| k == t), "only {t}");
+        }
+    }
 }
 
 #[test]
@@ -217,7 +277,7 @@ fn kernel_reaching_in_is_a_kernel_hit_not_primary() {
     ix.add(5, "gas".into(), &[[0.3, 0.5, 0.5]], Some(&[0.1]))
         .unwrap();
     let ix = ix.finalize(None);
-    let (prim, kern) = ix.select_sphere([0.37, 0.5, 0.5], 0.01, BUDGET);
+    let (prim, kern) = ix.select_sphere([0.37, 0.5, 0.5], 0.01, BUDGET, None);
     assert!(prim.is_empty(), "{prim:?}");
     assert_eq!(kern.get("gas"), Some(&vec![5]));
 }
@@ -230,7 +290,7 @@ fn periodic_index_wraps_and_nonperiodic_does_not() {
         ix.add(1, "gas".into(), &[[0.02, 0.5, 0.5]], Some(&[0.05]))
             .unwrap();
         let ix = ix.finalize(None);
-        let (prim, kern) = ix.select_sphere([0.98, 0.5, 0.5], 0.04, BUDGET);
+        let (prim, kern) = ix.select_sphere([0.98, 0.5, 0.5], 0.04, BUDGET, None);
         assert_eq!(
             prim.contains_key("dm"),
             want,
@@ -251,8 +311,8 @@ fn coarsening_only_adds_chunks() {
     let mut rng = Rng::new(33);
     for _ in 0..50 {
         let (c, r) = (rng_point(&mut rng), rng.range(0.005, 0.2));
-        let (fp, fk) = fine.select_sphere(c, r, BUDGET);
-        let (cp, ck) = coarse.select_sphere(c, r, BUDGET);
+        let (fp, fk) = fine.select_sphere(c, r, BUDGET, None);
+        let (cp, ck) = coarse.select_sphere(c, r, BUDGET, None);
         for (t, chunks) in &fp {
             for c in chunks {
                 assert!(cp[t].contains(c), "lost chunk {c} of ptype {t}");
@@ -348,8 +408,8 @@ fn round_trip_keeps_everything() {
         let c = to_code(rng_point(&mut rng), LEFT, RIGHT);
         let r = rng.range(0.01, 0.5);
         assert_eq!(
-            ix.select_sphere(c, r, BUDGET),
-            back.select_sphere(c, r, BUDGET)
+            ix.select_sphere(c, r, BUDGET, None),
+            back.select_sphere(c, r, BUDGET, None)
         );
     }
 }

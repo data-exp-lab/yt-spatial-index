@@ -127,7 +127,7 @@ fn noncubic_spheres_never_miss() {
         for _ in 0..60 {
             let c = point(&mut rng);
             let r = rng.range(1.0, 60.0);
-            let (prim, kern) = ix.select_sphere(c, r, BUDGET);
+            let (prim, kern) = ix.select_sphere(c, r, BUDGET, None);
             for (i, ch) in chunks.iter().enumerate() {
                 let i = i as u32;
                 let near = |p: &[f64; 3]| dist(*p, c, periodic) < r;
@@ -169,7 +169,7 @@ fn noncubic_boxes_never_miss() {
         let b = point(&mut rng);
         let lo = [0, 1, 2].map(|ax| a[ax].min(b[ax]));
         let hi = [0, 1, 2].map(|ax| a[ax].max(b[ax]));
-        let (prim, _) = ix.select_box(lo, hi, BUDGET);
+        let (prim, _) = ix.select_box(lo, hi, BUDGET, None);
         for (i, ch) in chunks.iter().enumerate() {
             let inside = |p: &[f64; 3]| (0..3).all(|ax| p[ax] >= lo[ax] && p[ax] < hi[ax]);
             if ch.dm.iter().any(inside) {
@@ -187,7 +187,7 @@ fn whole_domain_box_selects_every_chunk() {
     let mut rng = Rng::new(42);
     let chunks = chunks(&mut rng);
     let ix = build(&chunks, [true; 3]);
-    let (prim, kern) = ix.select_box(LEFT, RIGHT, BUDGET);
+    let (prim, kern) = ix.select_box(LEFT, RIGHT, BUDGET, None);
     let all: BTreeSet<u32> = (0..chunks.len() as u32).collect();
     assert_eq!(chunks_of(&prim, "dm"), all);
     assert_eq!(chunks_of(&kern, "gas"), all);
@@ -205,7 +205,7 @@ fn noncubic_kernel_covers_its_ball() {
         for _ in 0..300 {
             let q = rng.in_ball(p, h);
             if (0..3).all(|ax| q[ax] >= LEFT[ax] && q[ax] < RIGHT[ax]) {
-                let (_, kern) = ix.select_sphere(q, 1e-6, BUDGET);
+                let (_, kern) = ix.select_sphere(q, 1e-6, BUDGET, None);
                 assert!(chunks_of(&kern, "gas").contains(&3), "q {q:?} {periodic:?}");
             }
         }
@@ -221,7 +221,8 @@ fn sphere_radius_is_the_same_distance_on_every_axis() {
     let mut ix = new([false; 3]);
     ix.add(0, "dm".into(), &[[0.0, 0.0, 0.0]], None).unwrap();
     let ix = ix.finalize(None);
-    let hit = |c: [f64; 3], r: f64| chunks_of(&ix.select_sphere(c, r, BUDGET).0, "dm").contains(&0);
+    let hit =
+        |c: [f64; 3], r: f64| chunks_of(&ix.select_sphere(c, r, BUDGET, None).0, "dm").contains(&0);
     // along x (width 400)
     assert!(!hit([60.0, 0.0, 0.0], 50.0), "x: 60 away, radius 50");
     assert!(hit([60.0, 0.0, 0.0], 70.0), "x: 60 away, radius 70");
@@ -241,13 +242,13 @@ fn noncubic_periodic_wrap_is_per_axis() {
         .unwrap();
     let ix = ix.finalize(None);
     // 2 units away across the x boundary
-    let (prim, _) = ix.select_sphere([199.0, -49.0, 0.0], 3.0, BUDGET);
+    let (prim, _) = ix.select_sphere([199.0, -49.0, 0.0], 3.0, BUDGET, None);
     assert!(chunks_of(&prim, "dm").contains(&0), "x wraps");
     // 2 units away across the y boundary, which is not periodic
-    let (prim, _) = ix.select_sphere([-199.0, 49.0, 0.0], 3.0, BUDGET);
+    let (prim, _) = ix.select_sphere([-199.0, 49.0, 0.0], 3.0, BUDGET, None);
     assert!(!chunks_of(&prim, "dm").contains(&0), "y must not wrap");
     // a kernel reaching across the x boundary
-    let (_, kern) = ix.select_sphere([199.0, 0.0, 0.0], 0.5, BUDGET);
+    let (_, kern) = ix.select_sphere([199.0, 0.0, 0.0], 0.5, BUDGET, None);
     assert!(chunks_of(&kern, "gas").contains(&1), "kernel wraps in x");
 }
 
@@ -256,7 +257,7 @@ fn particle_on_the_right_edge_is_indexed() {
     let mut ix = new([false; 3]);
     ix.add(0, "dm".into(), &[RIGHT], None).unwrap();
     let ix = ix.finalize(None);
-    let (prim, _) = ix.select_sphere([199.9, 49.9, 49.9], 0.5, BUDGET);
+    let (prim, _) = ix.select_sphere([199.9, 49.9, 49.9], 0.5, BUDGET, None);
     assert!(chunks_of(&prim, "dm").contains(&0));
 }
 
@@ -295,8 +296,8 @@ fn translation_and_uniform_scale_change_nothing() {
         let c = [rng.f64(), rng.f64(), rng.f64()];
         let r = rng.range(0.01, 0.3);
         assert_eq!(
-            unit.select_sphere(c, r, BUDGET),
-            moved.select_sphere(map(c), r * scale, BUDGET)
+            unit.select_sphere(c, r, BUDGET, None),
+            moved.select_sphere(map(c), r * scale, BUDGET, None)
         );
     }
 }

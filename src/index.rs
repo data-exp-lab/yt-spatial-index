@@ -280,12 +280,16 @@ impl Index<Ready> {
         Ok(ix.into_state())
     }
 
-    pub fn select(&self, sel: &Sel, budget: usize) -> (Hits, Hits) {
+    pub fn select(&self, sel: &Sel, budget: usize, ptypes: Option<&[String]>) -> (Hits, Hits) {
         let q = selector_bitmap(sel, self.data.order, budget);
+        self.query(&q, ptypes)
+    }
+
+    fn query(&self, q: &RoaringBitmap, ptypes: Option<&[String]>) -> (Hits, Hits) {
         let hit = |m: &BTreeMap<Unit, RoaringBitmap>| {
             let v: Vec<&Unit> = m
                 .par_iter()
-                .filter(|(_, bm)| !bm.is_disjoint(&q))
+                .filter(|((_, t), bm)| ptypes.is_none_or(|p| p.contains(t)) && !bm.is_disjoint(q))
                 .map(|(u, _)| u)
                 .collect();
             let mut out: BTreeMap<String, Vec<u32>> = BTreeMap::new();
@@ -297,7 +301,31 @@ impl Index<Ready> {
         (hit(&self.data.prim), hit(&self.data.kernel))
     }
 
-    pub fn select_sphere(&self, center: [f64; 3], radius: f64, budget: usize) -> (Hits, Hits) {
+    pub fn select_ranges(
+        &self,
+        ranges: &[(u64, u64)],
+        ptypes: Option<&[String]>,
+    ) -> Result<(Hits, Hits), Error> {
+        let mut q = RoaringBitmap::new();
+        for &(lo, hi) in ranges {
+            if lo > hi || hi > (1u64 << (3 * self.data.order)) {
+                return Err(Error::BadRange { lo, hi });
+            }
+            if lo == hi {
+                continue;
+            }
+            q.insert_range(lo as u32..hi as u32);
+        }
+        Ok(self.query(&q, ptypes))
+    }
+
+    pub fn select_sphere(
+        &self,
+        center: [f64; 3],
+        radius: f64,
+        budget: usize,
+        ptypes: Option<&[String]>,
+    ) -> (Hits, Hits) {
         let w = self.width();
         let c = self.to_unit(center);
         let r = [radius / w[0], radius / w[1], radius / w[2]];
@@ -306,13 +334,19 @@ impl Index<Ready> {
             r,
             periodic: self.periodic(),
         };
-        self.select(&sel, budget)
+        self.select(&sel, budget, ptypes)
     }
 
-    pub fn select_box(&self, left: [f64; 3], right: [f64; 3], budget: usize) -> (Hits, Hits) {
+    pub fn select_box(
+        &self,
+        left: [f64; 3],
+        right: [f64; 3],
+        budget: usize,
+        ptypes: Option<&[String]>,
+    ) -> (Hits, Hits) {
         let lo = self.to_unit(left);
         let hi = self.to_unit(right);
         let sel = Sel::Box { lo, hi };
-        self.select(&sel, budget)
+        self.select(&sel, budget, ptypes)
     }
 }

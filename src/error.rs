@@ -9,6 +9,7 @@ pub(crate) enum Error {
     HsmlLength { hsml: usize, pts: usize },
     BadName(String),
     BadEdges { axis: usize },
+    BadRange { lo: u64, hi: u64 },
 }
 
 impl std::fmt::Display for Error {
@@ -19,6 +20,7 @@ impl std::fmt::Display for Error {
             Self::BadMagic => write!(f, "not a YTSI0002 index"),
             Self::BadFlags(flg) => write!(f, "bad flags {:#x}", flg),
             Self::BadKind(k) => write!(f, "bad kind {}", k),
+            Self::BadRange { lo, hi } => write!(f, "bad range {lo}..{hi}"),
             Self::Roaring(s) => write!(f, "roaring error: {}", s),
             Self::HsmlLength { hsml, pts } => {
                 write!(f, "hsml length {hsml} does not match points length {pts}")

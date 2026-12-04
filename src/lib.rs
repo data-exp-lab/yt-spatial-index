@@ -170,31 +170,35 @@ impl PyIndex {
 
     /// Select units for a box (a=lo, b=hi)
     /// Returns (dict ptype -> primary chunks, dict ptype -> kernel chunks).
-    #[pyo3(signature = (left, right, budget=65536))]
+    #[pyo3(signature = (left, right, budget=65536, ptypes=None))]
     fn select_box(
         &self,
         py: Python<'_>,
         left: [f64; 3],
         right: [f64; 3],
         budget: usize,
+        ptypes: Option<Vec<String>>,
     ) -> PyResult<Selection> {
         let ix = self.ready()?;
-        let (primary, kernel) = py.allow_threads(|| ix.select_box(left, right, budget));
+        let (primary, kernel) =
+            py.allow_threads(|| ix.select_box(left, right, budget, ptypes.as_deref()));
         Ok(Selection { primary, kernel })
     }
 
     /// Select units for a sphere (c and r)
     /// Returns (dict ptype -> primary chunks, dict ptype -> kernel chunks).
-    #[pyo3(signature = (center, radius, budget=65536))]
+    #[pyo3(signature = (center, radius, budget=65536, ptypes=None))]
     fn select_sphere(
         &self,
         py: Python<'_>,
         center: [f64; 3],
         radius: f64,
         budget: usize,
+        ptypes: Option<Vec<String>>,
     ) -> PyResult<Selection> {
         let ix = self.ready()?;
-        let (primary, kernel) = py.allow_threads(|| ix.select_sphere(center, radius, budget));
+        let (primary, kernel) =
+            py.allow_threads(|| ix.select_sphere(center, radius, budget, ptypes.as_deref()));
         Ok(Selection { primary, kernel })
     }
 
@@ -210,6 +214,23 @@ impl PyIndex {
         d.set_item("containers_primary", stats.containers_primary)?;
         d.set_item("containers_kernel", stats.containers_kernel)?;
         Ok(d)
+    }
+
+    #[pyo3(signature = (ranges, ptypes=None))]
+    fn select_ranges(
+        &self,
+        py: Python<'_>,
+        ranges: PyReadonlyArray2<u64>,
+        ptypes: Option<Vec<String>>,
+    ) -> PyResult<Selection> {
+        let ix = self.ready()?;
+        let keys = ranges.as_array();
+        if keys.ncols() != 2 {
+            return Err(PyValueError::new_err("ranges must be (n, 2)"));
+        }
+        let iv: Vec<(u64, u64)> = keys.outer_iter().map(|r| (r[0], r[1])).collect();
+        let (primary, kernel) = py.allow_threads(|| ix.select_ranges(&iv, ptypes.as_deref()))?;
+        Ok(Selection { primary, kernel })
     }
 
     /// Header + per unit (chunk u32, ptype u8, kind u8, len u64, roaring bytes).
@@ -272,18 +293,7 @@ fn to_dict<'py>(py: Python<'py>, h: &Hits) -> PyResult<Bound<'py, PyDict>> {
     Ok(d)
 }
 
-#[pymethods]
 impl Selection {
-    #[getter]
-    fn primary<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        to_dict(py, &self.primary)
-    }
-
-    #[getter]
-    fn kernel<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        to_dict(py, &self.kernel)
-    }
-
     fn chunk_map(&self) -> BTreeMap<u32, BTreeSet<String>> {
         let mut out: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
         for hits in [&self.primary, &self.kernel] {
@@ -294,6 +304,19 @@ impl Selection {
             }
         }
         out
+    }
+}
+
+#[pymethods]
+impl Selection {
+    #[getter]
+    fn primary<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        to_dict(py, &self.primary)
+    }
+
+    #[getter]
+    fn kernel<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        to_dict(py, &self.kernel)
     }
 
     fn chunk_types<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
