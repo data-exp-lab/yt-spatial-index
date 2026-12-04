@@ -503,7 +503,7 @@ fn finalize_without_coarsening_keeps_the_data() {
 
 #[test]
 fn finalize_keeps_parameters() {
-    let ix = built([true, false, true]).finalize(Some(3));
+    let ix = built_in(LEFT, RIGHT, [true, false, true]).finalize(Some(3));
     assert_eq!(
         (ix.order(), ix.kernel_order(), ix.kernel_extra()),
         (8, 6, 2)

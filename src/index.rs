@@ -116,6 +116,12 @@ impl Index<Building> {
         if order > 10 {
             return Err(Error::BadOrder(order));
         }
+        for ax in 0..3 {
+            let (l, r) = (left_edge[ax], right_edge[ax]);
+            if l.is_nan() || r.is_nan() || r <= l {
+                return Err(Error::BadEdges { axis: ax });
+            }
+        }
         let data = Data {
             order,
             kernel_order: kernel_order.min(order),
@@ -289,5 +295,24 @@ impl Index<Ready> {
             out
         };
         (hit(&self.data.prim), hit(&self.data.kernel))
+    }
+
+    pub fn select_sphere(&self, center: [f64; 3], radius: f64, budget: usize) -> (Hits, Hits) {
+        let w = self.width();
+        let c = self.to_unit(center);
+        let r = [radius / w[0], radius / w[1], radius / w[2]];
+        let sel = Sel::Sphere {
+            c,
+            r,
+            periodic: self.periodic(),
+        };
+        self.select(&sel, budget)
+    }
+
+    pub fn select_box(&self, left: [f64; 3], right: [f64; 3], budget: usize) -> (Hits, Hits) {
+        let lo = self.to_unit(left);
+        let hi = self.to_unit(right);
+        let sel = Sel::Box { lo, hi };
+        self.select(&sel, budget)
     }
 }

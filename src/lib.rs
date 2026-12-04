@@ -11,7 +11,6 @@
 use crate::error::Error;
 use crate::index::{Builder, Finalized};
 use crate::morton::{cell, morton};
-use crate::select::Sel;
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -167,31 +166,40 @@ impl PyIndex {
         Ok(())
     }
 
-    /// Select units for a sphere (a=centre, b=[r]) or box (a=lo, b=hi), normalized.
+    /// Select units for a box (a=lo, b=hi)
     /// Returns (dict ptype -> primary chunks, dict ptype -> kernel chunks).
-    #[pyo3(signature = (kind, a, b, budget=65536))]
-    fn select<'py>(
+    #[pyo3(signature = (left, right, budget=65536))]
+    fn select_box<'py>(
         &self,
         py: Python<'py>,
-        kind: &str,
-        a: Vec<f64>,
-        b: Vec<f64>,
+        left: [f64; 3],
+        right: [f64; 3],
         budget: usize,
     ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
         let ix = self.ready()?;
-        let sel = match kind {
-            "sphere" => Sel::Sphere {
-                c: [a[0], a[1], a[2]],
-                r: b[0],
-                periodic: ix.periodic(),
-            },
-            "box" => Sel::Box {
-                lo: [a[0], a[1], a[2]],
-                hi: [b[0], b[1], b[2]],
-            },
-            _ => return Err(PyValueError::new_err("kind must be sphere or box")),
-        };
-        let (prim, kern) = py.allow_threads(|| ix.select(&sel, budget));
+        let (prim, kern) = py.allow_threads(|| ix.select_box(left, right, budget));
+        let (dp, dk) = (PyDict::new(py), PyDict::new(py));
+        for (t, v) in prim {
+            dp.set_item(t, v)?;
+        }
+        for (t, v) in kern {
+            dk.set_item(t, v)?;
+        }
+        Ok((dp, dk))
+    }
+
+    /// Select units for a sphere (c and r)
+    /// Returns (dict ptype -> primary chunks, dict ptype -> kernel chunks).
+    #[pyo3(signature = (center, radius, budget=65536))]
+    fn select_sphere<'py>(
+        &self,
+        py: Python<'py>,
+        center: [f64; 3],
+        radius: f64,
+        budget: usize,
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+        let ix = self.ready()?;
+        let (prim, kern) = py.allow_threads(|| ix.select_sphere(center, radius, budget));
         let (dp, dk) = (PyDict::new(py), PyDict::new(py));
         for (t, v) in prim {
             dp.set_item(t, v)?;

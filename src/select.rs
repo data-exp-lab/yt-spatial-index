@@ -6,7 +6,7 @@ use roaring::RoaringBitmap;
 pub(crate) enum Sel {
     Sphere {
         c: [f64; 3],
-        r: f64,
+        r: [f64; 3],
         periodic: [bool; 3],
     },
     Box {
@@ -29,15 +29,16 @@ impl Sel {
                             let cc = [c[0] + sx, c[1] + sy, c[2] + sz];
                             let (mut near, mut far) = (0.0, 0.0);
                             for ax in 0..3 {
-                                let d = cc[ax].clamp(lo[ax], hi[ax]) - cc[ax];
+                                let d = (cc[ax].clamp(lo[ax], hi[ax]) - cc[ax]) / r[ax];
                                 near += d * d;
-                                let f = (lo[ax] - cc[ax]).abs().max((hi[ax] - cc[ax]).abs());
+                                let f =
+                                    ((lo[ax] - cc[ax]).abs().max((hi[ax] - cc[ax]).abs())) / r[ax];
                                 far += f * f;
                             }
-                            if near <= r * r {
+                            if near <= 1.0 {
                                 outside = false;
                             }
-                            if far <= r * r {
+                            if far <= 1.0 {
                                 inside = true;
                             }
                         }

@@ -8,6 +8,7 @@ pub(crate) enum Error {
     Roaring(String),
     HsmlLength { hsml: usize, pts: usize },
     BadName(String),
+    BadEdges { axis: usize },
 }
 
 impl std::fmt::Display for Error {
@@ -23,6 +24,7 @@ impl std::fmt::Display for Error {
                 write!(f, "hsml length {hsml} does not match points length {pts}")
             }
             Self::BadName(s) => write!(f, "bad name (not valid UTF-8): {}", s),
+            Self::BadEdges { axis } => write!(f, "bad edges for axis {axis}"),
         }
     }
 }
