@@ -102,6 +102,32 @@ impl<S> Index<S> {
             containers_kernel: gk,
         }
     }
+
+    pub fn ptypes(&self) -> Vec<String> {
+        let mut ptypes: Vec<String> = self
+            .data
+            .prim
+            .keys()
+            .map(|(_, t)| t.clone())
+            .chain(self.data.kernel.keys().map(|(_, t)| t.clone()))
+            .collect();
+        ptypes.sort_unstable();
+        ptypes.dedup();
+        ptypes
+    }
+
+    pub fn nchunks(&self) -> usize {
+        let mut chunks: Vec<u32> = self
+            .data
+            .prim
+            .keys()
+            .map(|(c, _)| *c)
+            .chain(self.data.kernel.keys().map(|(c, _)| *c))
+            .collect();
+        chunks.sort_unstable();
+        chunks.dedup();
+        chunks.len()
+    }
 }
 
 impl Index<Building> {

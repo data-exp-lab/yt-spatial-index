@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::error::Error;
 use crate::index::{Builder, Finalized, Hits};
 use crate::morton::{cell, morton};
+use numpy::ndarray::ArrayView2;
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -142,17 +143,13 @@ impl PyIndex {
         py: Python<'_>,
         chunk: u32,
         ptype: String,
-        pos: PyReadonlyArray2<f64>,
-        hsml: Option<PyReadonlyArray1<f64>>,
+        pos: Arr2<'_>,
+        hsml: Option<Arr1<'_>>,
     ) -> PyResult<()> {
         let ix = self.building()?;
-        let pos = pos.as_array();
-        if pos.ncols() != 3 {
-            return Err(PyValueError::new_err("pos must be (n, 3)"));
-        }
-        let pts: Vec<[f64; 3]> = pos.outer_iter().map(|r| [r[0], r[1], r[2]]).collect();
-        let h: Option<Vec<f64>> = hsml.map(|h| h.as_array().to_vec());
-        py.allow_threads(|| ix.add(chunk, ptype, &pts, h.as_deref()))?;
+        let pos = pos.to_points()?;
+        let h: Option<Vec<f64>> = hsml.map(|h| h.to_f64()).transpose()?;
+        py.allow_threads(|| ix.add(chunk, ptype, &pos, h.as_deref()))?;
         Ok(())
     }
 
@@ -247,6 +244,16 @@ impl PyIndex {
         })
     }
 
+    #[getter]
+    fn nchunks(&self) -> usize {
+        either!(&self.state, ix => ix.nchunks())
+    }
+
+    #[getter]
+    fn ptypes(&self) -> Vec<String> {
+        either!(&self.state, ix => ix.ptypes())
+    }
+
     #[pyo3(signature = (coarsen_level=Some(6)))]
     fn finalize(&mut self, py: Python<'_>, coarsen_level: Option<u32>) -> PyResult<()> {
         match std::mem::replace(&mut self.state, State::Empty) {
@@ -334,6 +341,54 @@ fn yt_spatial_index(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Selection>()?;
     m.add_function(wrap_pyfunction!(morton_keys, m)?)?;
     Ok(())
+}
+
+// We need to allow upconverting arrays
+#[derive(FromPyObject)]
+enum Arr1<'py> {
+    F64(PyReadonlyArray1<'py, f64>),
+    F32(PyReadonlyArray1<'py, f32>),
+}
+
+impl Arr1<'_> {
+    fn to_f64(&self) -> PyResult<Vec<f64>> {
+        match self {
+            Arr1::F64(a) => Ok(a.as_array().to_vec()),
+            Arr1::F32(a) => Ok(a
+                .as_array()
+                .to_vec()
+                .into_iter()
+                .map(|x| x as f64)
+                .collect()),
+        }
+    }
+}
+
+#[derive(FromPyObject)]
+enum Arr2<'py> {
+    F64(PyReadonlyArray2<'py, f64>),
+    F32(PyReadonlyArray2<'py, f32>),
+}
+
+// note from me: this T: thing is so confusing to me, but I might be starting to
+// get it.  I am mandating that the type has Copy and Into for f64.  I think.
+fn points<T: Copy + Into<f64>>(arr: ArrayView2<T>) -> PyResult<Vec<[f64; 3]>> {
+    if arr.ncols() != 3 {
+        return Err(PyValueError::new_err("pos must be (n, 3)"));
+    }
+    Ok(arr
+        .outer_iter()
+        .map(|r| [r[0].into(), r[1].into(), r[2].into()])
+        .collect())
+}
+
+impl Arr2<'_> {
+    fn to_points(&self) -> PyResult<Vec<[f64; 3]>> {
+        match self {
+            Arr2::F64(a) => points(a.as_array()),
+            Arr2::F32(a) => points(a.as_array()),
+        }
+    }
 }
 
 #[cfg(test)]

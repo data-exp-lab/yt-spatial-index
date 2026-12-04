@@ -1,6 +1,7 @@
-use super::{blob, Rng};
+use super::{blob, key, Rng};
 use crate::error::Error;
 use crate::index::{Builder, Finalized};
+use crate::morton::morton;
 
 const BUDGET: usize = 65536;
 const HEADER: usize = 8 + 3 * 4 + 6 * 8 + 4; // magic, orders, edges, flags
@@ -209,6 +210,137 @@ fn whole_domain_selects_everything_sorted() {
     assert_eq!(prim["gas"], vec![0, 1, 2, 3]);
     assert_eq!(kern["gas"], vec![0, 1, 2, 3]);
     assert!(!kern.contains_key("dm"), "dm has no kernels");
+}
+
+// ------------------------------------------------------------------ select_ranges
+
+/// Number of keys at the test order (8): ranges may end here, not past it.
+const NKEYS: u64 = 1 << 24;
+
+#[test]
+fn select_ranges_rejects_inverted_and_out_of_range() {
+    let ix = ready([true; 3]);
+    let bad = |r: &[(u64, u64)]| expect_err(ix.select_ranges(r, None));
+    assert!(matches!(bad(&[(5, 3)]), Error::BadRange { lo: 5, hi: 3 }));
+    assert!(matches!(
+        bad(&[(0, NKEYS + 1)]),
+        Error::BadRange { lo: 0, hi } if hi == NKEYS + 1
+    ));
+    assert!(matches!(
+        bad(&[(u64::MAX, u64::MAX)]),
+        Error::BadRange { .. }
+    ));
+    // one bad range spoils the call, wherever it is
+    assert!(matches!(
+        bad(&[(0, 10), (5, 3)]),
+        Error::BadRange { lo: 5, hi: 3 }
+    ));
+    // the end of the key space itself is fine
+    assert!(ix.select_ranges(&[(0, NKEYS)], None).is_ok());
+}
+
+#[test]
+fn select_ranges_full_range_selects_everything() {
+    let ix = ready([true; 3]);
+    let (prim, kern) = ix.select_ranges(&[(0, NKEYS)], None).unwrap();
+    assert_eq!(prim["dm"], vec![0, 1, 2, 3]);
+    assert_eq!(prim["gas"], vec![0, 1, 2, 3]);
+    assert_eq!(kern["gas"], vec![0, 1, 2, 3]);
+}
+
+/// Empty ranges select nothing, including (0, 0), where an inclusive
+/// `end - 1` would underflow, and an empty range at the very end.
+#[test]
+fn select_ranges_empty_ranges_select_nothing() {
+    let ix = ready([true; 3]);
+    for r in [
+        &[][..],
+        &[(0, 0)],
+        &[(12345, 12345)],
+        &[(NKEYS, NKEYS)],
+        &[(0, 0), (NKEYS, NKEYS)],
+    ] {
+        let (prim, kern) = ix.select_ranges(r, None).unwrap();
+        assert!(prim.is_empty() && kern.is_empty(), "{r:?}");
+    }
+}
+
+#[test]
+fn select_ranges_single_key_finds_its_particle() {
+    let pts = [
+        [0.1, 0.2, 0.3],
+        [0.9, 0.1, 0.5],
+        [0.5, 0.5, 0.5],
+        [0.3, 0.8, 0.95],
+    ];
+    let mut ix = new([true; 3]);
+    for (c, p) in pts.iter().enumerate() {
+        ix.add(c as u32, "dm".into(), &[*p], None).unwrap();
+    }
+    let ix = ix.finalize(None);
+    for (c, p) in pts.iter().enumerate() {
+        let k = key(*p, 8) as u64;
+        let (prim, _) = ix.select_ranges(&[(k, k + 1)], None).unwrap();
+        assert_eq!(prim.get("dm"), Some(&vec![c as u32]), "key {k}");
+        // the empty range just past it finds nothing
+        let (prim, _) = ix.select_ranges(&[(k + 1, k + 1)], None).unwrap();
+        assert!(prim.is_empty());
+    }
+}
+
+/// An aligned level-3 cell is one contiguous key range, and a box that is
+/// exactly that cell; both entry points must agree.
+#[test]
+fn select_ranges_matches_select_box_on_aligned_cells() {
+    let ix = ready([true; 3]);
+    let shift = 3 * (8 - 3);
+    let mut nonempty = 0;
+    for x in 0..8u64 {
+        for y in 0..8u64 {
+            for z in 0..8u64 {
+                let m = morton(x, y, z);
+                let lo = [x, y, z].map(|v| v as f64 / 8.0);
+                let hi = lo.map(|v| v + 1.0 / 8.0);
+                let by_range = ix
+                    .select_ranges(&[(m << shift, (m + 1) << shift)], None)
+                    .unwrap();
+                let by_box = ix.select_box(lo, hi, BUDGET, None);
+                assert_eq!(by_range, by_box, "cell ({x}, {y}, {z})");
+                nonempty += !by_range.0.is_empty() as usize;
+            }
+        }
+    }
+    assert!(nonempty >= 4, "the comparison should not be vacuous");
+}
+
+/// Order and overlap don't matter: the query is the union of the ranges.
+#[test]
+fn select_ranges_is_the_union_of_unsorted_overlapping_ranges() {
+    let ix = ready([true; 3]);
+    let mut rng = Rng::new(32);
+    for _ in 0..20 {
+        let mut cut: Vec<u64> = (0..3).map(|_| (rng.f64() * NKEYS as f64) as u64).collect();
+        cut.sort_unstable();
+        let (a, b, c) = (cut[0], cut[1], cut[2]);
+        let whole = ix.select_ranges(&[(a, c)], None).unwrap();
+        // reversed, overlapping at b, and with a duplicate
+        let pieces = [(b, c), (a, b + 1), (a, b)];
+        let split = ix.select_ranges(&pieces, None).unwrap();
+        assert_eq!(whole, split, "{a} {b} {c}");
+    }
+}
+
+#[test]
+fn select_ranges_applies_the_ptypes_filter() {
+    let ix = ready([true; 3]);
+    let gas = names(&["gas"]);
+    let (prim, kern) = ix.select_ranges(&[(0, NKEYS)], Some(&gas)).unwrap();
+    assert_eq!(prim.keys().collect::<Vec<_>>(), ["gas"]);
+    assert_eq!(kern["gas"], vec![0, 1, 2, 3]);
+    let dm = names(&["dm"]);
+    let (prim, kern) = ix.select_ranges(&[(0, NKEYS)], Some(&dm)).unwrap();
+    assert_eq!(prim.keys().collect::<Vec<_>>(), ["dm"]);
+    assert!(kern.is_empty());
 }
 
 // ------------------------------------------------------------------ ptypes filter
