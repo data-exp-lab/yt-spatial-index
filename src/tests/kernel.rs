@@ -52,7 +52,15 @@ fn covers_every_point_in_the_kernel_periodic() {
     let n = 7;
     // particles near faces and corners, so many kernels wrap
     let pts: Vec<[f64; 3]> = (0..200)
-        .map(|_| [0.0, 0.0, 0.0].map(|_: f64| if rng.f64() < 0.5 { rng.range(0.0, 0.05) } else { rng.range(0.95, 1.0) }))
+        .map(|_| {
+            [0.0, 0.0, 0.0].map(|_: f64| {
+                if rng.f64() < 0.5 {
+                    rng.range(0.0, 0.05)
+                } else {
+                    rng.range(0.95, 1.0)
+                }
+            })
+        })
         .collect();
     let h: Vec<f64> = (0..200).map(|_| rng.range(0.001, 0.1)).collect();
     let b = kernel_bitmap(&pts, &h, n, n, 2, PER);
@@ -87,7 +95,10 @@ fn periodicity_is_per_axis() {
     let b = one(p, 0.05, 8, 8, 2, [false, true, true]);
     assert!(b.contains(key([0.01, 0.99, 0.5], 8)), "y should wrap");
     assert!(!b.contains(key([0.99, 0.01, 0.5], 8)), "x must not wrap");
-    assert!(!b.contains(key([0.99, 0.99, 0.5], 8)), "x must not wrap (corner)");
+    assert!(
+        !b.contains(key([0.99, 0.99, 0.5], 8)),
+        "x must not wrap (corner)"
+    );
 }
 
 #[test]

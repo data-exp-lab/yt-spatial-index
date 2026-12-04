@@ -40,7 +40,11 @@ impl Rng {
     /// A point uniformly inside the ball of radius r around c (not wrapped).
     pub fn in_ball(&mut self, c: [f64; 3], r: f64) -> [f64; 3] {
         loop {
-            let d = [self.range(-1.0, 1.0), self.range(-1.0, 1.0), self.range(-1.0, 1.0)];
+            let d = [
+                self.range(-1.0, 1.0),
+                self.range(-1.0, 1.0),
+                self.range(-1.0, 1.0),
+            ];
             if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 1.0 {
                 return [c[0] + r * d[0], c[1] + r * d[1], c[2] + r * d[2]];
             }

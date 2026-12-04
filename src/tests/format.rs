@@ -56,7 +56,10 @@ fn take_numbers_are_little_endian() {
 #[test]
 fn take_numbers_on_short_input_are_truncated() {
     let data = [0u8; 7];
-    assert!(matches!(take_u32_le(&mut &data[..3]), Err(Error::Truncated)));
+    assert!(matches!(
+        take_u32_le(&mut &data[..3]),
+        Err(Error::Truncated)
+    ));
     assert!(matches!(take_u64_le(&mut &data[..]), Err(Error::Truncated)));
     assert!(matches!(take_f64_le(&mut &data[..]), Err(Error::Truncated)));
 }

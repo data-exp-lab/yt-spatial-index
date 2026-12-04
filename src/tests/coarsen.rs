@@ -18,10 +18,22 @@ fn keys_of(pts: &[[f64; 3]]) -> RoaringBitmap {
 fn units() -> Units {
     let mut rng = Rng::new(20);
     let mut u = Units::new();
-    u.insert((0, 0), keys_of(&blob(&mut rng, [0.2, 0.2, 0.2], 0.08, 3000)));
-    u.insert((1, 0), keys_of(&blob(&mut rng, [0.7, 0.3, 0.6], 0.08, 3000)));
-    u.insert((2, 0), keys_of(&blob(&mut rng, [0.4, 0.8, 0.8], 0.08, 3000)));
-    u.insert((3, 1), keys_of(&blob(&mut rng, [0.2, 0.2, 0.2], 0.08, 3000)));
+    u.insert(
+        (0, 0),
+        keys_of(&blob(&mut rng, [0.2, 0.2, 0.2], 0.08, 3000)),
+    );
+    u.insert(
+        (1, 0),
+        keys_of(&blob(&mut rng, [0.7, 0.3, 0.6], 0.08, 3000)),
+    );
+    u.insert(
+        (2, 0),
+        keys_of(&blob(&mut rng, [0.4, 0.8, 0.8], 0.08, 3000)),
+    );
+    u.insert(
+        (3, 1),
+        keys_of(&blob(&mut rng, [0.2, 0.2, 0.2], 0.08, 3000)),
+    );
     u
 }
 
@@ -29,8 +41,14 @@ fn units() -> Units {
 fn overlapping() -> Units {
     let mut rng = Rng::new(21);
     let mut u = Units::new();
-    u.insert((0, 0), keys_of(&blob(&mut rng, [0.45, 0.5, 0.5], 0.1, 4000)));
-    u.insert((1, 0), keys_of(&blob(&mut rng, [0.55, 0.5, 0.5], 0.1, 4000)));
+    u.insert(
+        (0, 0),
+        keys_of(&blob(&mut rng, [0.45, 0.5, 0.5], 0.1, 4000)),
+    );
+    u.insert(
+        (1, 0),
+        keys_of(&blob(&mut rng, [0.55, 0.5, 0.5], 0.1, 4000)),
+    );
     u
 }
 
@@ -43,7 +61,10 @@ fn empty_input_is_empty() {
 fn keeps_every_unit() {
     let before = units();
     let after = coarsen_units(before.clone(), N, 3, 0.0);
-    assert_eq!(before.keys().collect::<Vec<_>>(), after.keys().collect::<Vec<_>>());
+    assert_eq!(
+        before.keys().collect::<Vec<_>>(),
+        after.keys().collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -88,7 +109,12 @@ fn well_separated_blobs_get_smaller() {
     let before = units();
     let after = coarsen_units(before.clone(), N, 3, 0.0);
     let size = |m: &Units| m.values().map(|b| b.serialized_size()).sum::<usize>();
-    assert!(size(&after) * 2 < size(&before), "{} vs {}", size(&after), size(&before));
+    assert!(
+        size(&after) * 2 < size(&before),
+        "{} vs {}",
+        size(&after),
+        size(&before)
+    );
 }
 
 #[test]
