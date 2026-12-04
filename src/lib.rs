@@ -8,13 +8,15 @@
 //! particles) and, for SPH types, a *kernel* set (cells its kernels reach).
 //! Positions arrive normalized to [0, 1).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::error::Error;
-use crate::index::{Builder, Finalized};
+use crate::index::{Builder, Finalized, Hits};
 use crate::morton::{cell, morton};
-use numpy::{PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBytes, PyDict, PyFrozenSet};
 
 mod coarsen;
 mod error;
@@ -169,45 +171,31 @@ impl PyIndex {
     /// Select units for a box (a=lo, b=hi)
     /// Returns (dict ptype -> primary chunks, dict ptype -> kernel chunks).
     #[pyo3(signature = (left, right, budget=65536))]
-    fn select_box<'py>(
+    fn select_box(
         &self,
-        py: Python<'py>,
+        py: Python<'_>,
         left: [f64; 3],
         right: [f64; 3],
         budget: usize,
-    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+    ) -> PyResult<Selection> {
         let ix = self.ready()?;
-        let (prim, kern) = py.allow_threads(|| ix.select_box(left, right, budget));
-        let (dp, dk) = (PyDict::new(py), PyDict::new(py));
-        for (t, v) in prim {
-            dp.set_item(t, v)?;
-        }
-        for (t, v) in kern {
-            dk.set_item(t, v)?;
-        }
-        Ok((dp, dk))
+        let (primary, kernel) = py.allow_threads(|| ix.select_box(left, right, budget));
+        Ok(Selection { primary, kernel })
     }
 
     /// Select units for a sphere (c and r)
     /// Returns (dict ptype -> primary chunks, dict ptype -> kernel chunks).
     #[pyo3(signature = (center, radius, budget=65536))]
-    fn select_sphere<'py>(
+    fn select_sphere(
         &self,
-        py: Python<'py>,
+        py: Python<'_>,
         center: [f64; 3],
         radius: f64,
         budget: usize,
-    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+    ) -> PyResult<Selection> {
         let ix = self.ready()?;
-        let (prim, kern) = py.allow_threads(|| ix.select_sphere(center, radius, budget));
-        let (dp, dk) = (PyDict::new(py), PyDict::new(py));
-        for (t, v) in prim {
-            dp.set_item(t, v)?;
-        }
-        for (t, v) in kern {
-            dk.set_item(t, v)?;
-        }
-        Ok((dp, dk))
+        let (primary, kernel) = py.allow_threads(|| ix.select_sphere(center, radius, budget));
+        Ok(Selection { primary, kernel })
     }
 
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -264,17 +252,65 @@ fn morton_keys(pos: PyReadonlyArray2<f64>, n: u32) -> Vec<u64> {
         .collect()
 }
 
-#[pymodule]
-fn yt_spatial_index(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<PyIndex>()?;
-    m.add_function(wrap_pyfunction!(morton_keys, m)?)?;
-    Ok(())
-}
-
 impl From<Error> for PyErr {
     fn from(e: Error) -> PyErr {
         PyValueError::new_err(e.to_string())
     }
+}
+
+#[pyclass]
+struct Selection {
+    primary: Hits,
+    kernel: Hits,
+}
+
+fn to_dict<'py>(py: Python<'py>, h: &Hits) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    for (t, v) in h {
+        d.set_item(t, PyArray1::from_slice(py, v))?;
+    }
+    Ok(d)
+}
+
+#[pymethods]
+impl Selection {
+    #[getter]
+    fn primary<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        to_dict(py, &self.primary)
+    }
+
+    #[getter]
+    fn kernel<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        to_dict(py, &self.kernel)
+    }
+
+    fn chunk_map(&self) -> BTreeMap<u32, BTreeSet<String>> {
+        let mut out: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
+        for hits in [&self.primary, &self.kernel] {
+            for (t, v) in hits {
+                for &c in v {
+                    out.entry(c).or_default().insert(t.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn chunk_types<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        for (c, ts) in self.chunk_map() {
+            d.set_item(c, PyFrozenSet::new(py, &ts)?)?;
+        }
+        Ok(d)
+    }
+}
+
+#[pymodule]
+fn yt_spatial_index(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyIndex>()?;
+    m.add_class::<Selection>()?;
+    m.add_function(wrap_pyfunction!(morton_keys, m)?)?;
+    Ok(())
 }
 
 #[cfg(test)]
