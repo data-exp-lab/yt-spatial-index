@@ -567,22 +567,77 @@ fn round_trip_keeps_stats() {
     );
 }
 
+/// The magic `e` reports: (received, expected). Panics if `e` isn't BadMagic.
+fn magic_of(e: Error) -> ([u8; 8], [u8; 8]) {
+    match e {
+        Error::BadMagic { received, expected } => (received, expected),
+        e => panic!("expected BadMagic, got {e}"),
+    }
+}
+
 #[test]
-fn bad_magic() {
-    assert!(matches!(
-        expect_err(Finalized::from_bytes(b"")),
-        Error::BadMagic
-    ));
-    assert!(matches!(
-        expect_err(Finalized::from_bytes(b"YTSI00")),
-        Error::BadMagic
-    ));
+fn bad_magic_reports_what_it_got_and_wanted() {
+    assert_eq!(
+        magic_of(expect_err(Finalized::from_bytes(b"YTSI00XX"))),
+        (*b"YTSI00XX", *b"YTSI0002")
+    );
     let mut b = empty([true; 3]).to_bytes();
     b[7] = b'1'; // YTSI0001: the old format
-    assert!(matches!(
-        expect_err(Finalized::from_bytes(&b)),
-        Error::BadMagic
-    ));
+    assert_eq!(
+        magic_of(expect_err(Finalized::from_bytes(&b))),
+        (*b"YTSI0001", *b"YTSI0002")
+    );
+}
+
+/// Inputs shorter than the magic are BadMagic, not a panic. What `received`
+/// holds for them is up to the implementation, so only `expected` is checked.
+#[test]
+fn input_shorter_than_the_magic_is_bad_magic() {
+    for data in [&b""[..], b"Y", b"YTSI000"] {
+        let (_, expected) = magic_of(expect_err(Finalized::from_bytes(data)));
+        assert_eq!(&expected, b"YTSI0002", "{data:?}");
+        let (_, expected) = magic_of(expect_err(Builder::from_partial_bytes(data)));
+        assert_eq!(&expected, b"YTSP0002", "{data:?}");
+    }
+}
+
+#[test]
+fn partial_and_final_blobs_are_rejected_by_each_other() {
+    let mut ix = Builder::new(8, 7, 2, [0.0; 3], [1.0; 3], [true; 3]).unwrap();
+    ix.add(0, "gas".into(), &[[0.5; 3]], Some(&[0.1])).unwrap();
+    let partial = ix.to_partial_bytes();
+    assert_eq!(&partial[..8], b"YTSP0002");
+    assert_eq!(
+        magic_of(expect_err(Finalized::from_bytes(&partial))),
+        (*b"YTSP0002", *b"YTSI0002")
+    );
+    let fin = ix.finalize(None).to_bytes();
+    assert_eq!(
+        magic_of(expect_err(Builder::from_partial_bytes(&fin))),
+        (*b"YTSI0002", *b"YTSP0002")
+    );
+}
+
+#[test]
+fn partial_round_trip_is_byte_identical() {
+    let mut rng = Rng::new(500);
+    let mut ix = Builder::new(8, 7, 2, LEFT, RIGHT, [true, false, true]).unwrap();
+    for c in 0..4u32 {
+        let pts: Vec<_> = (0..200)
+            .map(|_| [0, 1, 2].map(|ax| rng.range(LEFT[ax], RIGHT[ax])))
+            .collect();
+        let h: Vec<f64> = (0..200).map(|_| rng.range(0.1, 2.0)).collect();
+        ix.add(c, "dm".into(), &pts, None).unwrap();
+        ix.add(c, "gas".into(), &pts, Some(&h)).unwrap();
+    }
+    let b = ix.to_partial_bytes();
+    let back = Builder::from_partial_bytes(&b).unwrap();
+    assert_eq!(back.to_partial_bytes(), b);
+    // finalizing either gives the same index
+    assert_eq!(
+        back.finalize(Some(3)).to_bytes(),
+        ix.finalize(Some(3)).to_bytes()
+    );
 }
 
 #[test]

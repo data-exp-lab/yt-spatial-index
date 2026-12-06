@@ -13,7 +13,6 @@ mod morton;
 mod select;
 
 // Tests for TODO items not implemented yet; see TODO.md.
-#[cfg(feature = "pending-keys")]
 mod pending_keys;
 #[cfg(feature = "pending-merge")]
 mod pending_merge;

@@ -9,10 +9,25 @@ use roaring::RoaringBitmap;
 use std::collections::BTreeMap;
 use std::marker::PhantomData; // this is neat. I like this.
 
+const MAGICI: &[u8; 8] = b"YTSI0002";
+const MAGICP: &[u8; 8] = b"YTSP0002";
+
 pub(crate) type Unit = (u32, String); // (chunk, ptype)
 
 pub(crate) struct Building;
 pub(crate) struct Ready;
+
+fn check_magic<'a>(data: &'a [u8], expected: &[u8; 8]) -> Result<&'a [u8], Error> {
+    data.strip_prefix(expected).ok_or_else(|| {
+        let mut received = [0u8; 8];
+        let n = data.len().min(8);
+        received[..n].copy_from_slice(&data[..n]);
+        Error::BadMagic {
+            received,
+            expected: *expected,
+        }
+    })
+}
 
 struct Data {
     pub order: u32,
@@ -128,6 +143,89 @@ impl<S> Index<S> {
         chunks.dedup();
         chunks.len()
     }
+
+    pub fn keys(&self, chunk: u32, ptype: &str, kernel: bool) -> Vec<u32> {
+        let source = match kernel {
+            false => &self.data.prim,
+            true => &self.data.kernel,
+        };
+        source
+            .get(&(chunk, ptype.to_string()))
+            .map(|b| b.iter().collect())
+            .unwrap_or_default()
+    }
+
+    fn write_body(&self, buf: &mut Vec<u8>) {
+        for v in [
+            self.data.order,
+            self.data.kernel_order,
+            self.data.kernel_extra,
+        ] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in self
+            .data
+            .left_edge
+            .iter()
+            .chain(self.data.right_edge.iter())
+        {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        let flags: u32 = (self.data.periodic[0] as u32)
+            | (self.data.periodic[1] as u32) << 1
+            | (self.data.periodic[2] as u32) << 2;
+        buf.extend_from_slice(&flags.to_le_bytes());
+        for (kind, m) in [(0u8, &self.data.prim), (1u8, &self.data.kernel)] {
+            for (u, b) in m {
+                buf.extend_from_slice(&u.0.to_le_bytes());
+                buf.push(u.1.len() as u8);
+                buf.extend_from_slice(u.1.as_bytes());
+                buf.push(kind);
+                buf.extend_from_slice(&(b.serialized_size() as u64).to_le_bytes());
+                b.serialize_into(&mut *buf).unwrap();
+            }
+        }
+    }
+
+    fn read_body(mut rest: &[u8]) -> Result<Index<S>, Error> {
+        let mut ix = Index::new(
+            take_u32_le(&mut rest)?,
+            take_u32_le(&mut rest)?,
+            take_u32_le(&mut rest)?,
+            [
+                take_f64_le(&mut rest)?,
+                take_f64_le(&mut rest)?,
+                take_f64_le(&mut rest)?,
+            ],
+            [
+                take_f64_le(&mut rest)?,
+                take_f64_le(&mut rest)?,
+                take_f64_le(&mut rest)?,
+            ],
+            {
+                let flags = take_u32_le(&mut rest)?;
+                if flags & !0b111 != 0 {
+                    return Err(Error::BadFlags(flags));
+                }
+                [flags & 1 != 0, flags & 2 != 0, flags & 4 != 0]
+            },
+        )?;
+        while !rest.is_empty() {
+            let chunk = take_u32_le(&mut rest)?;
+            let ptype = take_str(&mut rest)?;
+            let kind = take(&mut rest, 1)?[0];
+            let len = take_u64_le(&mut rest)? as usize;
+            let unit = (chunk, ptype.to_owned());
+            let b = RoaringBitmap::deserialize_from(take(&mut rest, len)?)
+                .map_err(|e| Error::Roaring(e.to_string()))?;
+            match kind {
+                0 => ix.data.prim.insert(unit, b),
+                1 => ix.data.kernel.insert(unit, b),
+                _ => return Err(Error::BadKind(kind)),
+            };
+        }
+        Ok(ix.into_state())
+    }
 }
 
 impl Index<Building> {
@@ -144,7 +242,7 @@ impl Index<Building> {
         }
         for ax in 0..3 {
             let (l, r) = (left_edge[ax], right_edge[ax]);
-            if l.is_nan() || r.is_nan() || r <= l {
+            if !l.is_finite() || !r.is_finite() || r <= l {
                 return Err(Error::BadEdges { axis: ax });
             }
         }
@@ -227,83 +325,33 @@ impl Index<Building> {
         }
         self.into_state()
     }
+
+    pub fn to_partial_bytes(&self) -> Vec<u8> {
+        let mut buf: Vec<u8> = Vec::new();
+        buf.extend_from_slice(MAGICP);
+        // No hash or nchunks
+        self.write_body(&mut buf);
+        buf
+    }
+
+    pub fn from_partial_bytes(data: &[u8]) -> Result<Self, Error> {
+        let rest = check_magic(data, MAGICP)?;
+        Self::read_body(rest)
+    }
 }
 
 impl Index<Ready> {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf: Vec<u8> = Vec::new();
-        buf.extend_from_slice(b"YTSI0002");
-        for v in [
-            self.data.order,
-            self.data.kernel_order,
-            self.data.kernel_extra,
-        ] {
-            buf.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in self
-            .data
-            .left_edge
-            .iter()
-            .chain(self.data.right_edge.iter())
-        {
-            buf.extend_from_slice(&v.to_le_bytes());
-        }
-        let flags: u32 = (self.data.periodic[0] as u32)
-            | (self.data.periodic[1] as u32) << 1
-            | (self.data.periodic[2] as u32) << 2;
-        buf.extend_from_slice(&flags.to_le_bytes());
-        for (kind, m) in [(0u8, &self.data.prim), (1u8, &self.data.kernel)] {
-            for (u, b) in m {
-                buf.extend_from_slice(&u.0.to_le_bytes());
-                buf.push(u.1.len() as u8);
-                buf.extend_from_slice(u.1.as_bytes());
-                buf.push(kind);
-                buf.extend_from_slice(&(b.serialized_size() as u64).to_le_bytes());
-                b.serialize_into(&mut buf).unwrap();
-            }
-        }
+        buf.extend_from_slice(MAGICI);
+        // This is where we put the hash and nchunks
+        self.write_body(&mut buf);
         buf
     }
 
     pub fn from_bytes(data: &[u8]) -> Result<Self, Error> {
-        let mut rest = data.strip_prefix(b"YTSI0002").ok_or(Error::BadMagic)?;
-        let order = take_u32_le(&mut rest)?;
-        let kernel_order = take_u32_le(&mut rest)?;
-        let extra = take_u32_le(&mut rest)?;
-        let left_edge: [f64; 3] = [
-            take_f64_le(&mut rest)?,
-            take_f64_le(&mut rest)?,
-            take_f64_le(&mut rest)?,
-        ];
-        let right_edge: [f64; 3] = [
-            take_f64_le(&mut rest)?,
-            take_f64_le(&mut rest)?,
-            take_f64_le(&mut rest)?,
-        ];
-        let flags = take_u32_le(&mut rest)?;
-        if flags & !0b111 != 0 {
-            return Err(Error::BadFlags(flags));
-        }
-        let periodic = [flags & 1 != 0, flags & 2 != 0, flags & 4 != 0];
-        let mut ix = Index::new(order, kernel_order, extra, left_edge, right_edge, periodic)?;
-        // This next bit is a clever idiom I wouldn't have come up with.  It's a shrinking cursor,
-        // where we're just reading a bit from at a time.  I guess I'm not 100% sure why ptype and
-        // kind are the types they are, but I suppose that's OK.
-        while !rest.is_empty() {
-            let chunk = take_u32_le(&mut rest)?;
-            let ptype = take_str(&mut rest)?;
-            let kind = take(&mut rest, 1)?[0];
-            let len = take_u64_le(&mut rest)? as usize;
-            let unit = (chunk, ptype.to_owned());
-            let b = RoaringBitmap::deserialize_from(take(&mut rest, len)?)
-                .map_err(|e| Error::Roaring(e.to_string()))?;
-            match kind {
-                0 => ix.data.prim.insert(unit, b),
-                1 => ix.data.kernel.insert(unit, b),
-                _ => return Err(Error::BadKind(kind)),
-            };
-        }
-        Ok(ix.into_state())
+        let rest = check_magic(data, MAGICI)?;
+        Self::read_body(rest)
     }
 
     pub fn select(&self, sel: &Sel, budget: usize, ptypes: Option<&[String]>) -> (Hits, Hits) {

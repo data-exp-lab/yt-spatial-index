@@ -51,6 +51,15 @@ impl PyIndex {
             )),
         }
     }
+    fn builder(&self) -> PyResult<&Builder> {
+        match &self.state {
+            State::Building(ix) => Ok(ix),
+            State::Ready(_) => Err(PyRuntimeError::new_err(
+                "Index is finalized; partial bytes are only for building indexes",
+            )),
+            State::Empty => Err(PyRuntimeError::new_err("Index is empty")),
+        }
+    }
     fn ready(&self) -> PyResult<&Finalized> {
         match &self.state {
             State::Ready(ix) => Ok(ix),
@@ -78,7 +87,7 @@ macro_rules! either {
 #[pymethods]
 impl PyIndex {
     #[new]
-    #[pyo3(signature = (left_edge = [0.0, 0.0, 0.0], right_edge  = [1.0, 1.0, 1.0], periodic=[true, true, true], order=10, kernel_order=9, kernel_extra=1))]
+    #[pyo3(signature = (left_edge, right_edge, periodic, order=10, kernel_order=10, kernel_extra=2))]
     fn new(
         left_edge: [f64; 3],
         right_edge: [f64; 3],
@@ -121,7 +130,7 @@ impl PyIndex {
     }
 
     #[getter]
-    fn domain(&self) -> (f64, f64, f64) {
+    fn domain_width(&self) -> (f64, f64, f64) {
         either!(&self.state, ix => std::array::from_fn(|i| ix.right_edge()[i] - ix.left_edge()[i]).into())
     }
 
@@ -206,10 +215,18 @@ impl PyIndex {
         d.set_item("units_kernel", stats.units_kernel)?;
         d.set_item("serialized_primary", stats.serialized_primary)?;
         d.set_item("serialized_kernel", stats.serialized_kernel)?;
+        d.set_item(
+            "serialized_bytes",
+            stats.serialized_primary + stats.serialized_kernel,
+        )?;
         d.set_item("card_primary", stats.card_primary)?;
         d.set_item("card_kernel", stats.card_kernel)?;
         d.set_item("containers_primary", stats.containers_primary)?;
         d.set_item("containers_kernel", stats.containers_kernel)?;
+        d.set_item(
+            "containers",
+            stats.containers_primary + stats.containers_kernel,
+        )?;
         Ok(d)
     }
 
@@ -228,6 +245,20 @@ impl PyIndex {
         let iv: Vec<(u64, u64)> = keys.outer_iter().map(|r| (r[0], r[1])).collect();
         let (primary, kernel) = py.allow_threads(|| ix.select_ranges(&iv, ptypes.as_deref()))?;
         Ok(Selection { primary, kernel })
+    }
+
+    /// Header + per unit (chunk u32, ptype u8, kind u8, len u64, roaring bytes), unfinalized only.
+    fn to_partial_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let ix = self.builder()?;
+        let buf = py.allow_threads(|| ix.to_partial_bytes());
+        Ok(PyBytes::new(py, &buf))
+    }
+
+    #[staticmethod]
+    fn from_partial_bytes(data: &[u8]) -> PyResult<Self> {
+        Ok(Self {
+            state: State::Building(Builder::from_partial_bytes(data)?),
+        })
     }
 
     /// Header + per unit (chunk u32, ptype u8, kind u8, len u64, roaring bytes).
@@ -252,6 +283,11 @@ impl PyIndex {
     #[getter]
     fn ptypes(&self) -> Vec<String> {
         either!(&self.state, ix => ix.ptypes())
+    }
+
+    #[pyo3(signature = (chunk, ptype, kernel=false))]
+    fn keys(&self, chunk: u32, ptype: String, kernel: bool) -> Vec<u32> {
+        either!(&self.state, ix => ix.keys(chunk, &ptype, kernel))
     }
 
     #[pyo3(signature = (coarsen_level=Some(6)))]

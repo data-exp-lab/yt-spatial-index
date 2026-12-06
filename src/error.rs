@@ -2,14 +2,25 @@
 pub(crate) enum Error {
     BadOrder(u32),
     Truncated,
-    BadMagic,
+    BadMagic {
+        received: [u8; 8],
+        expected: [u8; 8],
+    },
     BadFlags(u32),
     BadKind(u8),
     Roaring(String),
-    HsmlLength { hsml: usize, pts: usize },
+    HsmlLength {
+        hsml: usize,
+        pts: usize,
+    },
     BadName(String),
-    BadEdges { axis: usize },
-    BadRange { lo: u64, hi: u64 },
+    BadEdges {
+        axis: usize,
+    },
+    BadRange {
+        lo: u64,
+        hi: u64,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -17,7 +28,12 @@ impl std::fmt::Display for Error {
         match self {
             Self::BadOrder(o) => write!(f, "bad order {o} (must be <= 10)"),
             Self::Truncated => write!(f, "truncated index"),
-            Self::BadMagic => write!(f, "not a YTSI0002 index"),
+            Self::BadMagic { received, expected } => write!(
+                f,
+                "bad magic: received {:?}, expected {:?}",
+                String::from_utf8_lossy(&received[..]),
+                String::from_utf8_lossy(&expected[..])
+            ),
             Self::BadFlags(flg) => write!(f, "bad flags {:#x}", flg),
             Self::BadKind(k) => write!(f, "bad kind {}", k),
             Self::BadRange { lo, hi } => write!(f, "bad range {lo}..{hi}"),

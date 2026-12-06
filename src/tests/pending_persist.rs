@@ -149,7 +149,7 @@ fn old_formats_are_bad_magic() {
         assert!(
             matches!(
                 expect_err(Finalized::from_bytes(&old, HASH, 5)),
-                Error::BadMagic
+                Error::BadMagic { .. }
             ),
             "{magic:?}"
         );
