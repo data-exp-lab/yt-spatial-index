@@ -219,7 +219,7 @@ fn long_ptype_names_are_rejected_in_add() {
     let ok = "p".repeat(255);
     ix.add(0, ok.clone(), &[code([0.5; 3])], None).unwrap();
     let r = ix.add(1, "p".repeat(256), &[code([0.5; 3])], None);
-    assert!(matches!(r, Err(Error::BadName(_))));
+    assert!(matches!(r, Err(Error::NameTooLong(_))));
     // the 255-byte name round trips
     let ix = ix.finalize(None);
     let back = Finalized::from_bytes(&ix.to_bytes(HASH), HASH, ix.nchunks()).unwrap();

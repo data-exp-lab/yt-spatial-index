@@ -17,6 +17,7 @@ pub(crate) enum Error {
     BadEdges {
         axis: usize,
     },
+    NameTooLong(String),
     BadRange {
         lo: u64,
         hi: u64,
@@ -42,6 +43,12 @@ impl std::fmt::Display for Error {
                 write!(f, "hsml length {hsml} does not match points length {pts}")
             }
             Self::BadName(s) => write!(f, "bad name (not valid UTF-8): {}", s),
+            Self::NameTooLong(s) => write!(
+                f,
+                "name too long (max 255 bytes): {} bytes ('{}...')",
+                s.len(),
+                s.chars().take(20).collect::<String>()
+            ),
             Self::BadEdges { axis } => write!(f, "bad edges for axis {axis}"),
         }
     }

@@ -1,4 +1,4 @@
-//! Item 5: `keys(chunk, ptype, kernel)`. Enabled by `--features pending-keys`.
+//! `keys(chunk, ptype, kernel)` (TODO item 5): the raw Morton keys of a unit.
 
 use super::{blob, Rng};
 use crate::index::Builder;

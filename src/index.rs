@@ -268,6 +268,9 @@ impl Index<Building> {
         pts: &[[f64; 3]],
         hsml: Option<&[f64]>,
     ) -> Result<(), Error> {
+        if ptype.len() > 255 {
+            return Err(Error::NameTooLong(ptype));
+        }
         if let Some(h) = hsml {
             if h.len() != pts.len() {
                 return Err(Error::HsmlLength {

@@ -15,8 +15,7 @@ rayon = "1.10"
 
 [features]
 # Tests for unimplemented TODO items (see TODO.md); `cargo test --features pending`.
-pending = ["pending-keys", "pending-merge", "pending-persist"]
-pending-keys = []
+pending = ["pending-merge", "pending-persist"]
 pending-merge = []
 pending-persist = []
 

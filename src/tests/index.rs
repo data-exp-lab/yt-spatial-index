@@ -818,3 +818,33 @@ fn nchunks_is_a_count_not_the_largest_id() {
     ix.add(1000, "dm".into(), &[[0.9; 3]], None).unwrap();
     assert_eq!(ix.nchunks(), 2);
 }
+
+/// Names are stored with a one-byte length, so `add` caps them at 255 bytes.
+#[test]
+fn ptype_names_over_255_bytes_are_rejected() {
+    let mut ix = new([true; 3]);
+    ix.add(0, "p".repeat(255), &[[0.1; 3]], None).unwrap();
+    let e = expect_err(ix.add(1, "p".repeat(256), &[[0.1; 3]], None));
+    assert!(matches!(e, Error::NameTooLong(_)), "{e}");
+    // and nothing was added for the rejected call
+    assert_eq!(ix.nchunks(), 1);
+    assert_eq!(ix.ptypes(), ["p".repeat(255)]);
+}
+
+/// The limit is in bytes, not characters: 星 is 3 bytes in UTF-8.
+#[test]
+fn ptype_name_limit_counts_bytes_not_chars() {
+    let mut ix = new([true; 3]);
+    ix.add(0, "星".repeat(85), &[[0.1; 3]], None).unwrap(); // 255 bytes
+    let e = expect_err(ix.add(1, "星".repeat(86), &[[0.1; 3]], None)); // 258 bytes
+    assert!(matches!(e, Error::NameTooLong(_)), "{e}");
+}
+
+/// The rejection happens before anything else, including with hsml.
+#[test]
+fn long_name_is_rejected_with_hsml_too() {
+    let mut ix = new([true; 3]);
+    let e = expect_err(ix.add(0, "g".repeat(300), &[[0.1; 3]], Some(&[0.1])));
+    assert!(matches!(e, Error::NameTooLong(_)), "{e}");
+    assert_eq!(ix.stats().units_kernel, 0);
+}
