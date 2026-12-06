@@ -286,8 +286,15 @@ impl PyIndex {
     }
 
     #[pyo3(signature = (chunk, ptype, kernel=false))]
-    fn keys(&self, chunk: u32, ptype: String, kernel: bool) -> Vec<u32> {
-        either!(&self.state, ix => ix.keys(chunk, &ptype, kernel))
+    fn keys<'py>(
+        &self,
+        py: Python<'py>,
+        chunk: u32,
+        ptype: String,
+        kernel: bool,
+    ) -> Bound<'py, PyArray1<u32>> {
+        let k = either!(&self.state, ix => ix.keys(chunk, &ptype, kernel));
+        PyArray1::from_vec(py, k)
     }
 
     #[pyo3(signature = (coarsen_level=Some(6)))]
