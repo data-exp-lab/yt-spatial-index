@@ -236,10 +236,9 @@ fn unicode_ptype_names_round_trip() {
     assert_eq!(back.ptypes(), ix.ptypes());
 }
 
-#[cfg(feature = "pending-merge")]
 #[test]
 fn merged_build_is_byte_identical_to_a_single_build() {
-    use super::pending_merge::{build, chunks};
+    use super::merge::{build, chunks};
     let chs = chunks();
     for coarsen in [None, Some(3), Some(6)] {
         let whole = build(&chs, 0..8).finalize(coarsen);

@@ -1,4 +1,4 @@
-//! Item 6: `Builder::merge`. Enabled by `--features pending-merge`.
+//! `Builder::merge` (TODO item 6b).
 //!
 //! Compares merged and single builds through `stats` and selections only, so
 //! these don't depend on items 5 or 7. The byte-identical check is in
@@ -175,7 +175,7 @@ fn merge_rejects_every_mismatched_parameter() {
     for (field, other) in others {
         let mut a = ok();
         let r = a.merge(&other.unwrap());
-        assert!(matches!(r, Err(Error::Mismatch(_))), "{field}");
+        assert!(matches!(r, Err(Error::ParameterMismatch { .. })), "{field}");
         assert_eq!(a.stats().units_primary, 0, "{field}: nothing merged");
     }
 }

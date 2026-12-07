@@ -10,12 +10,11 @@ mod format;
 mod index;
 mod kernel;
 mod keys;
+mod merge;
 mod morton;
 mod select;
 
 // Tests for TODO items not implemented yet; see TODO.md.
-#[cfg(feature = "pending-merge")]
-mod pending_merge;
 #[cfg(feature = "pending-persist")]
 mod pending_persist;
 
