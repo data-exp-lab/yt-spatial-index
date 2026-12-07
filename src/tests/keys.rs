@@ -57,8 +57,8 @@ fn is_sorted_unique(v: &[u32]) -> bool {
 fn primary_keys_are_exactly_the_particle_cells() {
     let d = data();
     let ix = builder(&d).finalize(None);
-    for c in 0..d.dm.len() {
-        let mut want: Vec<u32> = d.dm[c].iter().map(|p| key_of(*p, 8)).collect();
+    for (c, dm) in d.dm.iter().enumerate() {
+        let mut want: Vec<u32> = dm.iter().map(|p| key_of(*p, 8)).collect();
         want.sort_unstable();
         want.dedup();
         assert_eq!(ix.keys(c as u32, "dm", false), want, "chunk {c}");

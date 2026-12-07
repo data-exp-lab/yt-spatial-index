@@ -4,7 +4,9 @@ use crate::index::{Builder, Finalized};
 use crate::morton::morton;
 
 const BUDGET: usize = 65536;
-const HEADER: usize = 8 + 3 * 4 + 6 * 8 + 4; // magic, orders, edges, flags
+const HEADER: usize = 8 + 3 * 4 + 6 * 8 + 4 + 4; // magic, orders, edges, flags, nunits
+/// Byte offset of `nunits` (right after the flags).
+const NUNITS_AT: usize = HEADER - 4;
 /// Name bytes in `built()`: 4 x "dm" + 4 x "gas" primary, 4 x "gas" kernel.
 const BUILT_NAME_BYTES: usize = 4 * 2 + 4 * 3 + 4 * 3;
 const UNIT_HEADER: usize = 4 + 1 + 1 + 8; // chunk, name length, kind, len (+ the name)
@@ -479,6 +481,71 @@ fn header_layout() {
     let edges: Vec<f64> = (0..6).map(|i| f64_at(20 + 8 * i)).collect();
     assert_eq!(edges, [-1.0, -2.0, -3.0, 1.0, 2.0, 3.0]);
     assert_eq!(u32_at(68), 0b101, "periodic flags, bit i = axis i");
+    assert_eq!(u32_at(NUNITS_AT), 0, "nunits of an empty index");
+}
+
+#[test]
+fn nunits_counts_primary_and_kernel_records() {
+    let ix = ready([true; 3]);
+    let b = ix.to_bytes();
+    let n = u32::from_le_bytes(b[NUNITS_AT..NUNITS_AT + 4].try_into().unwrap());
+    let s = ix.stats();
+    assert_eq!(n as usize, s.units_primary + s.units_kernel);
+    assert_eq!(n, 12, "8 primary + 4 kernel records");
+}
+
+/// A stored nunits that disagrees with the records that follow is an error,
+/// whichever way it's off: too small leaves records over (trailing bytes),
+/// too large runs out of bytes (truncated).
+#[test]
+fn wrong_nunits_is_an_error() {
+    let b = ready([true; 3]).to_bytes();
+    for n in [0u32, 1, 11] {
+        let mut m = b.clone();
+        m[NUNITS_AT..NUNITS_AT + 4].copy_from_slice(&n.to_le_bytes());
+        let e = expect_err(Finalized::from_bytes(&m));
+        assert!(
+            matches!(e, Error::TrailingBytes { .. }),
+            "nunits = {n}: {e}"
+        );
+    }
+    for n in [13u32, 1000, u32::MAX] {
+        let mut m = b.clone();
+        m[NUNITS_AT..NUNITS_AT + 4].copy_from_slice(&n.to_le_bytes());
+        let e = expect_err(Finalized::from_bytes(&m));
+        assert!(matches!(e, Error::Truncated), "nunits = {n}: {e}");
+    }
+}
+
+/// Byte length of the record starting at `at`.
+fn record_len(b: &[u8], at: usize) -> usize {
+    let name = b[at + 4] as usize;
+    let len_at = at + 4 + 1 + name + 1;
+    let roaring = u64::from_le_bytes(b[len_at..len_at + 8].try_into().unwrap()) as usize;
+    UNIT_HEADER + name + roaring
+}
+
+/// The same unit twice (same kind) is rejected, not silently overwritten.
+#[test]
+fn duplicate_record_is_rejected() {
+    let b = ready([true; 3]).to_bytes();
+    let first = b[HEADER..HEADER + record_len(&b, HEADER)].to_vec();
+    let mut m = b.clone();
+    m.extend_from_slice(&first);
+    m[NUNITS_AT..NUNITS_AT + 4].copy_from_slice(&13u32.to_le_bytes());
+    match expect_err(Finalized::from_bytes(&m)) {
+        Error::DuplicateUnit { chunk, ptype } => assert_eq!((chunk, ptype.as_str()), (0, "dm")),
+        e => panic!("expected DuplicateUnit, got {e}"),
+    }
+}
+
+/// The same unit as a primary and a kernel record is normal, not a duplicate.
+#[test]
+fn same_unit_in_primary_and_kernel_is_not_a_duplicate() {
+    let mut ix = Builder::new(8, 6, 2, [0.0; 3], [1.0; 3], [true; 3]).unwrap();
+    ix.add(0, "gas".into(), &[[0.5; 3]], Some(&[0.1])).unwrap();
+    let b = ix.finalize(None).to_bytes();
+    assert!(Finalized::from_bytes(&b).is_ok());
 }
 
 #[test]
@@ -649,26 +716,47 @@ fn truncated_header() {
     }
 }
 
-/// Cutting the file anywhere must give an error or a valid (shorter) index,
-/// never a panic. A cut exactly between two units is a valid file.
+/// Every proper prefix is an error, never a panic, and never a smaller valid
+/// index. Before `nunits`, a cut exactly between two records was accepted.
 #[test]
-fn truncation_anywhere_never_panics() {
+fn every_truncation_is_an_error() {
     let b = ready([true; 3]).to_bytes();
     for len in 0..b.len() {
-        if let Ok(ix) = Finalized::from_bytes(&b[..len]) {
-            assert_eq!(ix.to_bytes(), &b[..len], "len {len}");
+        let e = expect_err(Finalized::from_bytes(&b[..len]));
+        if len < 8 {
+            assert!(matches!(e, Error::BadMagic { .. }), "len {len}: {e}");
+        } else {
+            assert!(matches!(e, Error::Truncated), "len {len}: {e}");
         }
+    }
+    let mut ix = Builder::new(8, 6, 2, [0.0; 3], [1.0; 3], [true; 3]).unwrap();
+    ix.add(0, "gas".into(), &[[0.5; 3]], Some(&[0.1])).unwrap();
+    let p = ix.to_partial_bytes();
+    for len in 0..p.len() {
+        assert!(
+            Builder::from_partial_bytes(&p[..len]).is_err(),
+            "partial len {len}"
+        );
     }
 }
 
+/// Anything after the last record is an error: junk shorter than a record,
+/// the start of a record, or a whole second blob.
 #[test]
-fn trailing_partial_unit_is_truncated() {
-    let mut b = ready([true; 3]).to_bytes();
-    b.extend_from_slice(&[1, 2, 3]);
-    assert!(matches!(
-        expect_err(Finalized::from_bytes(&b)),
-        Error::Truncated
-    ));
+fn trailing_bytes_are_an_error() {
+    let b = ready([true; 3]).to_bytes();
+    let record_start = b[HEADER..HEADER + UNIT_HEADER + 10].to_vec(); // looks like a record header
+    for extra in [vec![0u8], vec![1, 2, 3], record_start, b.clone()] {
+        let mut m = b.clone();
+        m.extend_from_slice(&extra);
+        match expect_err(Finalized::from_bytes(&m)) {
+            Error::TrailingBytes { got } => assert_eq!(got, extra.len()),
+            e => panic!(
+                "{} extra bytes: expected TrailingBytes, got {e}",
+                extra.len()
+            ),
+        }
+    }
 }
 
 #[test]

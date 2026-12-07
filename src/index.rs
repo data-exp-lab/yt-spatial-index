@@ -175,6 +175,10 @@ impl<S> Index<S> {
             | (self.data.periodic[1] as u32) << 1
             | (self.data.periodic[2] as u32) << 2;
         buf.extend_from_slice(&flags.to_le_bytes());
+        // nunits, which is the lengths put together. prim then kernel.
+        let nunits = u32::try_from(self.data.prim.len() + self.data.kernel.len())
+            .expect("nunits should fit in u32::MAX units");
+        buf.extend_from_slice(&nunits.to_le_bytes());
         for (kind, m) in [(0u8, &self.data.prim), (1u8, &self.data.kernel)] {
             for (u, b) in m {
                 buf.extend_from_slice(&u.0.to_le_bytes());
@@ -210,7 +214,8 @@ impl<S> Index<S> {
                 [flags & 1 != 0, flags & 2 != 0, flags & 4 != 0]
             },
         )?;
-        while !rest.is_empty() {
+        let nunits = take_u32_le(&mut rest)? as usize;
+        for _ in 0..nunits {
             let chunk = take_u32_le(&mut rest)?;
             let ptype = take_str(&mut rest)?;
             let kind = take(&mut rest, 1)?[0];
@@ -218,11 +223,20 @@ impl<S> Index<S> {
             let unit = (chunk, ptype.to_owned());
             let b = RoaringBitmap::deserialize_from(take(&mut rest, len)?)
                 .map_err(|e| Error::Roaring(e.to_string()))?;
-            match kind {
+            let old = match kind {
                 0 => ix.data.prim.insert(unit, b),
                 1 => ix.data.kernel.insert(unit, b),
                 _ => return Err(Error::BadKind(kind)),
             };
+            if old.is_some() {
+                return Err(Error::DuplicateUnit {
+                    chunk,
+                    ptype: ptype.to_owned(),
+                });
+            }
+        }
+        if !rest.is_empty() {
+            return Err(Error::TrailingBytes { got: rest.len() });
         }
         Ok(ix.into_state())
     }
