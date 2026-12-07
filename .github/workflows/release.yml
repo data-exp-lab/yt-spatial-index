@@ -1,0 +1,139 @@
+# Build wheels and the sdist; on a version tag, publish to PyPI.
+#
+# Started from `maturin generate-ci github` (maturin 1.16), trimmed:
+# - abi3-py310 gives one wheel per platform, so no per-Python matrix and no
+#   free-threaded (3.14t) builds (abi3 does not support them).
+# - platforms: manylinux and musllinux x86_64 / aarch64, macOS x86_64 /
+#   arm64, Windows x64. Add more (armv7, s390x, ...) on request.
+# - each native wheel is installed and the Python tests run against it.
+# - publishing uses PyPI trusted publishing (OIDC), no token secret. PyPI
+#   needs a (pending) publisher for this repository: owner, repository name,
+#   workflow file `release.yml`, environment `pypi`. If the repository moves,
+#   update the publisher on PyPI to the new owner/name.
+#
+# Run it by hand (workflow_dispatch) to build and test without publishing.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ${{ matrix.platform.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { runner: ubuntu-22.04, target: x86_64, manylinux: auto, test: true }
+          - { runner: ubuntu-22.04-arm, target: aarch64, manylinux: auto, test: true }
+          - { runner: ubuntu-22.04, target: x86_64, manylinux: musllinux_1_2, test: false }
+          - { runner: ubuntu-22.04-arm, target: aarch64, manylinux: musllinux_1_2, test: false }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.platform.target }}
+          args: --release --out dist
+          manylinux: ${{ matrix.platform.manylinux }}
+      - name: Test wheel
+        if: ${{ matrix.platform.test }}
+        run: |
+          python -m pip install --find-links dist yt-spatial-index pytest
+          python -m pytest tests -q
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheels-${{ matrix.platform.manylinux == 'auto' && 'manylinux' || 'musllinux' }}-${{ matrix.platform.target }}
+          path: dist
+
+  macos:
+    runs-on: ${{ matrix.platform.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { runner: macos-15-intel, target: x86_64 }
+          - { runner: macos-latest, target: aarch64 }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.platform.target }}
+          args: --release --out dist
+      - name: Test wheel
+        run: |
+          python -m pip install --find-links dist yt-spatial-index pytest
+          python -m pytest tests -q
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheels-macos-${{ matrix.platform.target }}
+          path: dist
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x64
+          args: --release --out dist
+      - name: Test wheel
+        run: |
+          python -m pip install --find-links dist yt-spatial-index pytest
+          python -m pytest tests -q
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheels-windows-x64
+          path: dist
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build sdist
+        uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheels-sdist
+          path: dist
+
+  publish:
+    name: Publish to PyPI
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    needs: [linux, macos, windows, sdist]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write # trusted publishing and attestations
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v7
+      - name: Generate artifact attestation
+        uses: actions/attest@v4
+        with:
+          subject-path: "wheels-*/*"
+      - uses: astral-sh/setup-uv@v7
+      - name: Publish
+        run: uv publish --trusted-publishing always 'wheels-*/*'

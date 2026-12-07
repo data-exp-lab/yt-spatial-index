@@ -1,0 +1,4 @@
+[alias]
+# Regenerate the golden serialized files (src/tests/golden/) after an
+# intended format change; see src/tests/golden.rs.
+bless = "test --lib tests::golden::bless -- --ignored --exact"

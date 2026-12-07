@@ -1,0 +1,2 @@
+# Golden serialized index files: exact bytes, never convert line endings.
+src/tests/golden/* binary
