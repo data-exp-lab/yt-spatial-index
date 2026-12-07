@@ -329,16 +329,16 @@ impl Index<Building> {
     /// keys of no other unit of the same ptype. If min_fill > 0, a block at
     /// level l is only used if at least that fraction of its children at
     /// level min(l + 2, N) are occupied by the unit.
-    pub fn coarsen(&mut self, lmin: u32, min_fill: f64) {
+    pub fn coarsen(&mut self, lmin: u32) {
         let n = self.data.order;
         let lmin = lmin.min(n);
         let prim = std::mem::take(&mut self.data.prim);
-        self.data.prim = coarsen_units(prim, n, lmin, min_fill);
+        self.data.prim = coarsen_units(prim, n, lmin);
     }
 
     pub fn finalize(mut self, coarsen_level: Option<u32>) -> Index<Ready> {
         if let Some(l) = coarsen_level {
-            self.coarsen(l, 0.0);
+            self.coarsen(l);
         }
         self.into_state()
     }

@@ -58,13 +58,13 @@ fn overlapping() -> Units {
 
 #[test]
 fn empty_input_is_empty() {
-    assert!(coarsen_units(Units::new(), N, 3, 0.0).is_empty());
+    assert!(coarsen_units(Units::new(), N, 3).is_empty());
 }
 
 #[test]
 fn keeps_every_unit() {
     let before = units();
-    let after = coarsen_units(before.clone(), N, 3, 0.0);
+    let after = coarsen_units(before.clone(), N, 3);
     assert_eq!(
         before.keys().collect::<Vec<_>>(),
         after.keys().collect::<Vec<_>>()
@@ -74,7 +74,7 @@ fn keeps_every_unit() {
 #[test]
 fn every_original_key_is_still_covered() {
     for (before, lmin) in [(units(), 3), (overlapping(), 2), (units(), 0)] {
-        let after = coarsen_units(before.clone(), N, lmin, 0.0);
+        let after = coarsen_units(before.clone(), N, lmin);
         for (u, b) in &before {
             assert!(b.is_subset(&after[u]), "unit {u:?} lost keys");
         }
@@ -85,7 +85,7 @@ fn every_original_key_is_still_covered() {
 #[test]
 fn claimed_blocks_are_exclusive_within_a_ptype() {
     for before in [units(), overlapping()] {
-        let after = coarsen_units(before.clone(), N, 2, 0.0);
+        let after = coarsen_units(before.clone(), N, 2);
         for (u, b) in &before {
             let gained = &after[u] - b;
             for (v, other) in &before {
@@ -99,10 +99,10 @@ fn claimed_blocks_are_exclusive_within_a_ptype() {
 
 #[test]
 fn ptypes_coarsen_independently() {
-    let with = coarsen_units(units(), N, 3, 0.0);
+    let with = coarsen_units(units(), N, 3);
     let mut alone = units();
     alone.remove(&unit(3, "gas"));
-    let without = coarsen_units(alone, N, 3, 0.0);
+    let without = coarsen_units(alone, N, 3);
     for c in 0..3 {
         assert_eq!(with[&unit(c, "dm")], without[&unit(c, "dm")], "chunk {c}");
     }
@@ -111,7 +111,7 @@ fn ptypes_coarsen_independently() {
 #[test]
 fn well_separated_blobs_get_smaller() {
     let before = units();
-    let after = coarsen_units(before.clone(), N, 3, 0.0);
+    let after = coarsen_units(before.clone(), N, 3);
     let size = |m: &Units| m.values().map(|b| b.serialized_size()).sum::<usize>();
     assert!(
         size(&after) * 2 < size(&before),
@@ -124,14 +124,14 @@ fn well_separated_blobs_get_smaller() {
 #[test]
 fn lmin_equal_to_order_changes_nothing() {
     let before = units();
-    assert_eq!(coarsen_units(before.clone(), N, N, 0.0), before);
+    assert_eq!(coarsen_units(before.clone(), N, N), before);
 }
 
 #[test]
 fn a_lone_unit_with_lmin_zero_claims_the_whole_domain() {
     let mut u = Units::new();
     u.insert(unit(0, "dm"), [5u32, 6, 1000].into_iter().collect());
-    let after = coarsen_units(u, N, 0, 0.0);
+    let after = coarsen_units(u, N, 0);
     assert_eq!(after[&unit(0, "dm")].len(), 1 << (3 * N));
 }
 
@@ -142,7 +142,7 @@ fn blocks_are_no_coarser_than_lmin() {
     let mut u = Units::new();
     u.insert(unit(0, "dm"), [key([0.1; 3], N)].into_iter().collect());
     u.insert(unit(1, "dm"), [key([0.9; 3], N)].into_iter().collect());
-    let after = coarsen_units(u, N, 1, 0.0);
+    let after = coarsen_units(u, N, 1);
     let octant = 1u64 << (3 * (N - 1));
     assert_eq!(after[&unit(0, "dm")].len(), octant);
     assert_eq!(after[&unit(0, "dm")].min(), Some(0));
@@ -153,8 +153,8 @@ fn blocks_are_no_coarser_than_lmin() {
 #[test]
 fn min_fill_is_still_conservative_and_tighter() {
     let before = units();
-    let loose = coarsen_units(before.clone(), N, 2, 0.0);
-    let tight = coarsen_units(before.clone(), N, 2, 1.0);
+    let loose = coarsen_units(before.clone(), N, 2);
+    let tight = coarsen_units(before.clone(), N, 2);
     for (u, b) in &before {
         assert!(b.is_subset(&tight[u]), "unit {u:?} lost keys");
         assert!(tight[u].is_subset(&loose[u]), "unit {u:?}");

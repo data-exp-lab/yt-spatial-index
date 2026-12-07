@@ -164,13 +164,11 @@ impl PyIndex {
 
     /// Conservative coarsening of primary sets (per ptype): every key is
     /// replaced by its coarsest ancestor block at level >= lmin that holds
-    /// keys of no other unit of the same ptype. If min_fill > 0, a block at
-    /// level l is only used if at least that fraction of its children at
-    /// level min(l + 2, N) are occupied by the unit.
-    #[pyo3(signature = (lmin, min_fill=0.0))]
-    fn coarsen(&mut self, py: Python<'_>, lmin: u32, min_fill: f64) -> PyResult<()> {
+    /// keys of no other unit of the same ptype.
+    #[pyo3(signature = (lmin))]
+    fn coarsen(&mut self, py: Python<'_>, lmin: u32) -> PyResult<()> {
         let ix = self.building()?;
-        py.allow_threads(move || ix.coarsen(lmin, min_fill));
+        py.allow_threads(move || ix.coarsen(lmin));
         Ok(())
     }
 

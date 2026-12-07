@@ -10,13 +10,21 @@ pub(crate) fn coarsen_units(
     prim: BTreeMap<Unit, RoaringBitmap>,
     n: u32,
     lmin: u32,
-    min_fill: f64,
 ) -> BTreeMap<Unit, RoaringBitmap> {
     let mut by_type: BTreeMap<String, Vec<(Unit, RoaringBitmap)>> = BTreeMap::new();
+    // (r, t) is a Unit, b is a RoaringBitmap of keys.  We want to coarsen the keys for each unit, and then
+    // make a new RoaringBitmap of the coarsened keys for each unit.
     for ((r, t), b) in prim {
         by_type.entry(t.clone()).or_default().push(((r, t), b));
     }
     let mut out = BTreeMap::new();
+    // We should change this to have  an outermost level loop.  In that
+    // level, instead of a Vec<Vec<RoaringBitmap>>, we should have a
+    // Vec<Vec<RoaringBitmap>>.  Then we can parallelize over the levels,
+    // and then over the units.  That will be more efficient for large
+    // numbers of units. We walk down and make maps of where the bitmap
+    // starts becoming exclusive for a given unit.  It's an implicit, flat
+    // octree.
     for (_, units) in by_type {
         let levels: Vec<u32> = (lmin..=n).collect();
         let pref: Vec<Vec<RoaringBitmap>> = units
@@ -54,21 +62,7 @@ pub(crate) fn coarsen_units(
                 let mut iv = Vec::new();
                 let mut prev: Option<RoaringBitmap> = None; // prefixes already emitted coarser
                 for (li, &l) in levels.iter().enumerate() {
-                    let mut e = &p[li] & &excl[li];
-                    if min_fill > 0.0 && l < n {
-                        let lf = (l + 2).min(n);
-                        let fi = (lf - lmin) as usize;
-                        let kids = 1u64 << (3 * (lf - l));
-                        let child = &p[fi];
-                        e = e
-                            .iter()
-                            .filter(|&q| {
-                                let a = (q as u64) << (3 * (lf - l));
-                                child.range_cardinality(a as u32..=(a + kids - 1) as u32) as f64
-                                    >= min_fill * kids as f64
-                            })
-                            .collect();
-                    }
+                    let e = &p[li] & &excl[li];
                     let sh = 3 * (n - l);
                     let mut used = RoaringBitmap::new();
                     for q in e.iter() {
