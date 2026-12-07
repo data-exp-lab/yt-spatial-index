@@ -1,5 +1,5 @@
 use crate::coarsen::coarsen_units;
-use crate::error::Error;
+use crate::error::{check_same, Error};
 use crate::format::{take, take_f64_le, take_str_u64, take_str_u8, take_u32_le, take_u64_le};
 use crate::kernel::kernel_bitmap;
 use crate::morton::{cell, morton};
@@ -219,7 +219,7 @@ impl<S> Index<S> {
             let chunk = take_u32_le(&mut rest)?;
             let ptype = take_str_u8(&mut rest)?;
             let kind = take(&mut rest, 1)?[0];
-            let len = take_u64_le(&mut rest)? as usize;
+            let len = usize::try_from(take_u64_le(&mut rest)?).map_err(|_| Error::Truncated)?;
             let unit = (chunk, ptype.to_owned());
             let b = RoaringBitmap::deserialize_from(take(&mut rest, len)?)
                 .map_err(|e| Error::Roaring(e.to_string()))?;
@@ -326,10 +326,9 @@ impl Index<Building> {
 
     /// Conservative coarsening of primary sets (per ptype): every key is
     /// replaced by its coarsest ancestor block at level >= lmin that holds
-    /// keys of no other unit of the same ptype. If min_fill > 0, a block at
-    /// level l is only used if at least that fraction of its children at
-    /// level min(l + 2, N) are occupied by the unit.
-    pub fn coarsen(&mut self, lmin: u32) {
+    /// keys of no other unit of the same ptype. Keys shared with another unit
+    /// stay as points.
+    fn coarsen(&mut self, lmin: u32) {
         let n = self.data.order;
         let lmin = lmin.min(n);
         let prim = std::mem::take(&mut self.data.prim);
@@ -357,35 +356,25 @@ impl Index<Building> {
     }
 
     pub fn merge(&mut self, other: &Builder) -> Result<(), Error> {
-        if self.data.order != other.data.order
-            || self.data.kernel_order != other.data.kernel_order
-            || self.data.kernel_extra != other.data.kernel_extra
-            || self.data.left_edge != other.data.left_edge
-            || self.data.right_edge != other.data.right_edge
-            || self.data.periodic != other.data.periodic
-        {
-            return Err(Error::ParameterMismatch {
-                order_expected: self.data.order,
-                order_got: other.data.order,
-                kernel_expected: self.data.kernel_order,
-                kernel_got: other.data.kernel_order,
-                extra_expected: self.data.kernel_extra,
-                extra_got: other.data.kernel_extra,
-                left_expected: self.data.left_edge,
-                right_expected: self.data.right_edge,
-                left_got: other.data.left_edge,
-                right_got: other.data.right_edge,
-                periodic_expected: self.data.periodic,
-                periodic_got: other.data.periodic,
-            });
-        }
-        for (u, b) in &other.data.prim {
-            let old = self.data.prim.entry(u.clone()).or_default();
-            *old |= b;
-        }
-        for (u, b) in &other.data.kernel {
-            let old = self.data.kernel.entry(u.clone()).or_default();
-            *old |= b;
+        check_same!(
+            self.data,
+            other.data,
+            order,
+            kernel_order,
+            kernel_extra,
+            left_edge,
+            right_edge,
+            periodic
+        );
+
+        for (left, right) in [
+            (&mut self.data.prim, &other.data.prim),
+            (&mut self.data.kernel, &other.data.kernel),
+        ] {
+            for (u, b) in right {
+                let old = left.entry(u.clone()).or_default();
+                *old |= b;
+            }
         }
         Ok(())
     }
@@ -395,10 +384,11 @@ impl Index<Ready> {
     pub fn to_bytes(&self, dataset_hash: &str) -> Vec<u8> {
         let mut buf: Vec<u8> = Vec::new();
         buf.extend_from_slice(MAGICI);
+        // This is where we put the hash and nchunks
         buf.extend_from_slice((dataset_hash.len() as u64).to_le_bytes().as_ref());
         buf.extend_from_slice(dataset_hash.as_bytes());
-        buf.extend_from_slice(&(self.nchunks() as u32).to_le_bytes());
-        // This is where we put the hash and nchunks
+        let nchunks = u32::try_from(self.nchunks()).expect("nchunks should fit in u32::MAX");
+        buf.extend_from_slice(&nchunks.to_le_bytes());
         self.write_body(&mut buf);
         buf
     }
@@ -422,7 +412,7 @@ impl Index<Ready> {
         Self::read_body(rest)
     }
 
-    pub fn select(&self, sel: &Sel, budget: usize, ptypes: Option<&[String]>) -> (Hits, Hits) {
+    fn select(&self, sel: &Sel, budget: usize, ptypes: Option<&[String]>) -> (Hits, Hits) {
         let q = selector_bitmap(sel, self.data.order, budget);
         self.query(&q, ptypes)
     }
@@ -461,6 +451,10 @@ impl Index<Ready> {
         Ok(self.query(&q, ptypes))
     }
 
+    /// Sphere in code units. On periodic axes the center may be outside the
+    /// domain by at most (width - radius): `Sel::classify` tries images at
+    /// -1, 0 and +1 widths only. See the Python `select_sphere` docstring and
+    /// `correctness::periodic_sphere_outside_by_up_to_width_minus_radius_equals_its_image`.
     pub fn select_sphere(
         &self,
         center: [f64; 3],

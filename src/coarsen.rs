@@ -11,73 +11,73 @@ pub(crate) fn coarsen_units(
     n: u32,
     lmin: u32,
 ) -> BTreeMap<Unit, RoaringBitmap> {
+    // Group units by ptype: exclusivity is only between chunks of the same
+    // type. Unit = (chunk, ptype); the bitmaps are moved, not copied.
     let mut by_type: BTreeMap<String, Vec<(Unit, RoaringBitmap)>> = BTreeMap::new();
-    // (r, t) is a Unit, b is a RoaringBitmap of keys.  We want to coarsen the keys for each unit, and then
-    // make a new RoaringBitmap of the coarsened keys for each unit.
     for ((r, t), b) in prim {
         by_type.entry(t.clone()).or_default().push(((r, t), b));
     }
     let mut out = BTreeMap::new();
-    // We should change this to have  an outermost level loop.  In that
-    // level, instead of a Vec<Vec<RoaringBitmap>>, we should have a
-    // Vec<Vec<RoaringBitmap>>.  Then we can parallelize over the levels,
-    // and then over the units.  That will be more efficient for large
-    // numbers of units. We walk down and make maps of where the bitmap
-    // starts becoming exclusive for a given unit.  It's an implicit, flat
-    // octree.
+    // Per ptype, walk the implicit octree coarse to fine, one level at a
+    // time (levels are sequential; units within a level run in parallel).
+    // A Morton prefix q at level l is an octree node; its finest keys are
+    // the contiguous range [q << sh, (q + 1) << sh), sh = 3 * (n - l).
+    //
+    // At each level: a prefix is exclusive if exactly one unit of this
+    // ptype has keys under it. A unit claims each exclusive prefix whose
+    // parent it didn't already claim one level up (`prev`), and the
+    // claimed ranges go straight into its `acc` bitmap. Only one level of
+    // prefixes is alive at a time.
+    //
+    // The finest level (l = n) is skipped: every range there is a single
+    // key that is already in the unit's own bitmap `b`, so the result is
+    // simply `b | acc`. Keys shared with another unit are never claimed and
+    // stay as points.
     for (_, units) in by_type {
-        let levels: Vec<u32> = (lmin..=n).collect();
-        let pref: Vec<Vec<RoaringBitmap>> = units
-            .par_iter()
-            .map(|(_, b)| {
-                levels
-                    .iter()
-                    .map(|&l| {
-                        let sh = 3 * (n - l);
-                        let mut v: Vec<u32> = b.iter().map(|k| k >> sh).collect();
-                        v.dedup();
-                        RoaringBitmap::from_sorted_iter(v).unwrap()
-                    })
-                    .collect()
-            })
-            .collect();
-        let excl: Vec<RoaringBitmap> = (0..levels.len())
-            .into_par_iter()
-            .map(|li| {
-                let mut once = RoaringBitmap::new();
-                let mut twice = RoaringBitmap::new();
-                for p in &pref {
-                    let x = &p[li];
-                    twice |= &once & x;
-                    once |= x;
-                }
-                once - twice
-            })
-            .collect();
-        let res: Vec<(Unit, RoaringBitmap)> = units
-            .par_iter()
-            .zip(pref.par_iter())
-            .map(|((u, b), p)| {
-                let mut r = b - &excl[levels.len() - 1]; // non-exclusive keys stay as points
-                let mut iv = Vec::new();
-                let mut prev: Option<RoaringBitmap> = None; // prefixes already emitted coarser
-                for (li, &l) in levels.iter().enumerate() {
-                    let e = &p[li] & &excl[li];
-                    let sh = 3 * (n - l);
-                    let mut used = RoaringBitmap::new();
-                    for q in e.iter() {
-                        used.insert(q);
-                        if prev.as_ref().is_some_and(|pv| pv.contains(q >> 3)) {
+        let mut acc: Vec<RoaringBitmap> = vec![RoaringBitmap::new(); units.len()];
+        let mut prev: Vec<RoaringBitmap> = vec![RoaringBitmap::new(); units.len()];
+        for l in lmin..n {
+            let sh = 3 * (n - l);
+            // get prefixes for every unit on this level
+            let pref: Vec<RoaringBitmap> = units
+                .par_iter()
+                .map(|(_, b)| {
+                    let mut v: Vec<u32> = b.iter().map(|k| k >> sh).collect();
+                    v.dedup();
+                    RoaringBitmap::from_sorted_iter(v).unwrap()
+                })
+                .collect();
+            let mut once = RoaringBitmap::new();
+            let mut twice = RoaringBitmap::new();
+            for p in &pref {
+                twice |= &once & p;
+                once |= p;
+            }
+            let excl = once - twice;
+            acc.par_iter_mut()
+                .zip(prev.par_iter_mut())
+                .zip(pref.par_iter())
+                .for_each(|((acc, prev), p)| {
+                    let mut iv = Vec::new();
+                    let e = p & &excl;
+                    for q in &e {
+                        if prev.contains(q >> 3) {
                             continue;
                         }
                         let q = q as u64;
                         iv.push((q << sh, (q + 1) << sh));
                     }
-                    prev = Some(used);
-                }
-                insert_intervals(&mut r, iv);
+                    insert_intervals(acc, iv);
+                    *prev = e;
+                });
+        }
+        let res: Vec<(Unit, RoaringBitmap)> = units
+            .into_par_iter()
+            .zip(acc.into_par_iter())
+            .map(|((u, b), acc)| {
+                let mut r = b | acc;
                 r.optimize();
-                (u.clone(), r)
+                (u, r)
             })
             .collect();
         out.extend(res);

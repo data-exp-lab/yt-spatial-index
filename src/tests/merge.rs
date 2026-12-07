@@ -174,8 +174,18 @@ fn merge_rejects_every_mismatched_parameter() {
     ];
     for (field, other) in others {
         let mut a = ok();
-        let r = a.merge(&other.unwrap());
-        assert!(matches!(r, Err(Error::ParameterMismatch { .. })), "{field}");
+        let other = other.unwrap();
+        match a.merge(&other) {
+            Err(Error::Mismatch {
+                field: f,
+                expected,
+                got,
+            }) => {
+                assert_eq!(f, field, "names the field that differs");
+                assert_ne!(expected, got, "{field}");
+            }
+            r => panic!("{field}: expected Mismatch, got {r:?}"),
+        }
         assert_eq!(a.stats().units_primary, 0, "{field}: nothing merged");
     }
 }

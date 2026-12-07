@@ -13,19 +13,10 @@ pub(crate) enum Error {
         received: [u8; 8],
         expected: [u8; 8],
     },
-    ParameterMismatch {
-        order_expected: u32,
-        order_got: u32,
-        kernel_expected: u32,
-        kernel_got: u32,
-        extra_expected: u32,
-        extra_got: u32,
-        left_expected: [f64; 3],
-        right_expected: [f64; 3],
-        left_got: [f64; 3],
-        right_got: [f64; 3],
-        periodic_expected: [bool; 3],
-        periodic_got: [bool; 3],
+    Mismatch {
+        field: &'static str,
+        expected: String,
+        got: String,
     },
     BadFlags(u32),
     BadKind(u8),
@@ -87,23 +78,14 @@ impl std::fmt::Display for Error {
                 s.chars().take(20).collect::<String>()
             ),
             Self::BadEdges { axis } => write!(f, "bad edges for axis {axis}"),
-            Self::ParameterMismatch {
-                order_expected,
-                order_got,
-                kernel_expected,
-                kernel_got,
-                extra_expected,
-                extra_got,
-                left_expected,
-                right_expected,
-                left_got,
-                right_got,
-                periodic_expected,
-                periodic_got,
+            Self::Mismatch {
+                field,
+                expected,
+                got,
             } => write!(
                 f,
-                "parameter mismatch: order {} vs {}, kernel {} vs {}, extra {} vs {}, left {:?} vs {:?}, right {:?} vs {:?}, periodic {:?} vs {:?}",
-                order_expected, order_got, kernel_expected, kernel_got, extra_expected, extra_got, left_expected, left_got, right_expected, right_got, periodic_expected, periodic_got
+                "mismatch for {}: expected {}, got {}",
+                field, expected, got
             ),
             Self::StaleIndex { hash, expected } => write!(
                 f,
@@ -120,3 +102,19 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+macro_rules! check_same {
+    ($a:expr, $b:expr, $($field:ident), +$(,)?) => {
+        $(
+            if $a.$field != $b.$field {
+                return Err($crate::error::Error::Mismatch {
+                    field: stringify!($field),
+                    expected: format!("{:?}", $a.$field),
+                    got: format!("{:?}", $b.$field),
+                });
+            }
+        )+
+    };
+}
+
+pub(crate) use check_same;

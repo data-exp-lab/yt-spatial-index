@@ -1,4 +1,4 @@
-//! Prototype single-level Morton/Roaring particle index for yt.
+//! Single-level Morton/Roaring particle index for yt.
 //!
 //! Key space: one Morton key at order N <= 10 (30 bits, so 32-bit Roaring),
 //! yt bit order: spread(x)<<2 | spread(y)<<1 | spread(z). A cell at level
@@ -6,7 +6,16 @@
 //!
 //! Units are (chunk, ptype). Each unit has a *primary* set (cells holding its
 //! particles) and, for SPH types, a *kernel* set (cells its kernels reach).
-//! Positions arrive normalized to [0, 1).
+//! Positions and smoothing lengths are in code units, inside the domain given
+//! by left_edge, right_edge and periodic.
+//!
+//! Lifecycle: build with `add` (possibly in several processes, combined with
+//! `to_partial_bytes` / `from_partial_bytes` and `merge`), then `finalize`,
+//! which by default also coarsens the primary sets (`coarsen_level=6`; `None`
+//! keeps them exact). A finalized index answers `select_box`,
+//! `select_sphere` and `select_ranges`, and is saved with `to_bytes` and
+//! loaded with `from_bytes`, which returns `None` if the bytes are stale or
+//! corrupt.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,7 +64,7 @@ impl PyIndex {
         match &self.state {
             State::Building(ix) => Ok(ix),
             State::Ready(_) => Err(PyRuntimeError::new_err(
-                "Index is finalized; partial bytes are only for building indexes",
+                "Index is finalized; this needs a building index",
             )),
             State::Empty => Err(PyRuntimeError::new_err("Index is empty")),
         }
@@ -144,8 +153,10 @@ impl PyIndex {
         either!(&self.state, ix => ix.right_edge().into())
     }
 
-    /// Add one unit's particles. pos: (n, 3) float64 normalized to [0, 1).
-    /// hsml: optional (n,) float64 smoothing lengths in the same units.
+    /// Add particles to the unit (chunk, ptype); adding to the same unit again
+    /// takes the union. pos: (n, 3) float32 or float64, code units, inside the
+    /// domain. hsml: optional (n,) smoothing lengths in code units; when given,
+    /// the unit also gets a kernel set (cells its kernels reach).
     #[pyo3(signature = (chunk, ptype, pos, hsml=None))]
     fn add(
         &mut self,
@@ -162,18 +173,11 @@ impl PyIndex {
         Ok(())
     }
 
-    /// Conservative coarsening of primary sets (per ptype): every key is
-    /// replaced by its coarsest ancestor block at level >= lmin that holds
-    /// keys of no other unit of the same ptype.
-    #[pyo3(signature = (lmin))]
-    fn coarsen(&mut self, py: Python<'_>, lmin: u32) -> PyResult<()> {
-        let ix = self.building()?;
-        py.allow_threads(move || ix.coarsen(lmin));
-        Ok(())
-    }
-
-    /// Select units for a box (a=lo, b=hi)
-    /// Returns (dict ptype -> primary chunks, dict ptype -> kernel chunks).
+    /// Units that may have particles in the box [left, right] (code units).
+    /// Conservative: never misses a unit, may include extra ones. `budget`
+    /// caps how finely the box is resolved (in octree nodes); `ptypes`
+    /// restricts the result to those particle types.
+    /// Returns a `Selection` (`.primary`, `.kernel`: dict ptype -> chunk ids).
     #[pyo3(signature = (left, right, budget=65536, ptypes=None))]
     fn select_box(
         &self,
@@ -189,8 +193,20 @@ impl PyIndex {
         Ok(Selection { primary, kernel })
     }
 
-    /// Select units for a sphere (c and r)
-    /// Returns (dict ptype -> primary chunks, dict ptype -> kernel chunks).
+    /// Units that may have particles in the sphere (center, radius in code
+    /// units), wrapping across periodic boundaries. Conservative: never misses
+    /// a unit, may include extra ones. `budget` and `ptypes` as for
+    /// `select_box`.
+    ///
+    /// On a periodic axis the center may lie outside the domain by at most
+    /// (domain width - radius) on that axis: only the images one width either
+    /// side are checked, so a center further out can miss the part of the
+    /// sphere that wraps across the far face. Centers inside the domain (what
+    /// yt passes) are always fine; wrap the center into the domain first if
+    /// it may be further out. On a non-periodic axis the sphere is simply
+    /// clipped to the domain.
+    ///
+    /// Returns a `Selection` (`.primary`, `.kernel`: dict ptype -> chunk ids).
     #[pyo3(signature = (center, radius, budget=65536, ptypes=None))]
     fn select_sphere(
         &self,
@@ -228,6 +244,10 @@ impl PyIndex {
         Ok(d)
     }
 
+    /// Units with any key in the given Morton key ranges at the index order.
+    /// ranges: (n, 2) uint64, each row a half-open [lo, hi) with
+    /// lo <= hi <= 8**order (ValueError otherwise). `ptypes` as for
+    /// `select_box`. Returns a `Selection`.
     #[pyo3(signature = (ranges, ptypes=None))]
     fn select_ranges(
         &self,
@@ -245,13 +265,17 @@ impl PyIndex {
         Ok(Selection { primary, kernel })
     }
 
-    /// Header + per unit (chunk u32, ptype u8, kind u8, len u64, roaring bytes), unfinalized only.
+    /// Serialize a building (unfinalized, uncoarsened) index, for `merge`
+    /// across processes. Layout: magic, header, record count, then per record
+    /// chunk u32, ptype (u8 length + UTF-8), kind u8, length u64, Roaring bytes.
     fn to_partial_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let ix = self.builder()?;
         let buf = py.allow_threads(|| ix.to_partial_bytes());
         Ok(PyBytes::new(py, &buf))
     }
 
+    /// Load bytes from `to_partial_bytes` as a building index. Raises
+    /// ValueError if they are corrupt or not partial bytes.
     #[staticmethod]
     fn from_partial_bytes(data: &[u8]) -> PyResult<Self> {
         Ok(Self {
@@ -259,13 +283,17 @@ impl PyIndex {
         })
     }
 
-    /// Header + per unit (chunk u32, ptype u8, kind u8, len u64, roaring bytes).
+    /// Serialize a finalized index. `dataset_hash` and the chunk count are
+    /// stored so `from_bytes` can reject an index for a different dataset.
+    /// Layout: magic, hash (u64 length + UTF-8), nchunks u32, header, record
+    /// count, then records as in `to_partial_bytes`.
     fn to_bytes<'py>(&self, py: Python<'py>, dataset_hash: &str) -> PyResult<Bound<'py, PyBytes>> {
         let ix = self.ready()?;
         let buf = py.allow_threads(|| ix.to_bytes(dataset_hash));
         Ok(PyBytes::new(py, &buf))
     }
-    /// Header + per unit (chunk u32, ptype u8, kind u8, len u64, roaring bytes).
+    /// Load bytes from `to_bytes`. Returns `None` if the hash or chunk count
+    /// differs (stale index) or the bytes are corrupt, so the caller rebuilds.
     #[staticmethod]
     fn from_bytes(data: &[u8], dataset_hash: &str, nchunks: usize) -> Option<Self> {
         Finalized::from_bytes(data, dataset_hash, nchunks)
@@ -313,7 +341,6 @@ impl PyIndex {
         }
     }
 
-    #[pyo3(signature = (other))]
     fn merge(&mut self, py: Python<'_>, other: &PyIndex) -> PyResult<()> {
         let ix = self.building()?;
         let other_ix = other.builder()?;
@@ -405,12 +432,7 @@ impl Arr1<'_> {
     fn to_f64(&self) -> PyResult<Vec<f64>> {
         match self {
             Arr1::F64(a) => Ok(a.as_array().to_vec()),
-            Arr1::F32(a) => Ok(a
-                .as_array()
-                .to_vec()
-                .into_iter()
-                .map(|x| x as f64)
-                .collect()),
+            Arr1::F32(a) => Ok(a.as_array().iter().map(|&x| x as f64).collect()),
         }
     }
 }

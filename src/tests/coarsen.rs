@@ -149,14 +149,3 @@ fn blocks_are_no_coarser_than_lmin() {
     assert_eq!(after[&unit(1, "dm")].len(), octant);
     assert_eq!(after[&unit(1, "dm")].max(), Some((1 << (3 * N)) - 1));
 }
-
-#[test]
-fn min_fill_is_still_conservative_and_tighter() {
-    let before = units();
-    let loose = coarsen_units(before.clone(), N, 2);
-    let tight = coarsen_units(before.clone(), N, 2);
-    for (u, b) in &before {
-        assert!(b.is_subset(&tight[u]), "unit {u:?} lost keys");
-        assert!(tight[u].is_subset(&loose[u]), "unit {u:?}");
-    }
-}
