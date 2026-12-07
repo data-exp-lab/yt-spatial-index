@@ -1,5 +1,5 @@
 use crate::error::Error;
-use crate::format::{take, take_f64_le, take_str, take_u32_le, take_u64_le};
+use crate::format::{take, take_f64_le, take_str_u8, take_str_usize, take_u32_le, take_u64_le};
 
 #[test]
 fn take_splits_and_advances() {
@@ -68,26 +68,26 @@ fn take_numbers_on_short_input_are_truncated() {
 fn take_str_reads_length_prefixed_utf8() {
     let data = [3, b'g', b'a', b's', 9];
     let mut rest = &data[..];
-    assert_eq!(take_str(&mut rest).unwrap(), "gas");
+    assert_eq!(take_str_u8(&mut rest).unwrap(), "gas");
     assert_eq!(rest, &[9]);
 }
 
 #[test]
 fn take_str_empty_and_non_ascii() {
     let mut rest = &[0u8][..];
-    assert_eq!(take_str(&mut rest).unwrap(), "");
+    assert_eq!(take_str_u8(&mut rest).unwrap(), "");
     assert!(rest.is_empty());
     let name = "gaz_é";
     let mut data = vec![name.len() as u8];
     data.extend_from_slice(name.as_bytes());
-    assert_eq!(take_str(&mut &data[..]).unwrap(), name);
+    assert_eq!(take_str_u8(&mut &data[..]).unwrap(), name);
 }
 
 #[test]
 fn take_str_truncated() {
-    assert!(matches!(take_str(&mut &[][..]), Err(Error::Truncated)));
+    assert!(matches!(take_str_u8(&mut &[][..]), Err(Error::Truncated)));
     assert!(matches!(
-        take_str(&mut &[5, b'a'][..]),
+        take_str_u8(&mut &[5, b'a'][..]),
         Err(Error::Truncated)
     ));
 }
@@ -95,7 +95,40 @@ fn take_str_truncated() {
 #[test]
 fn take_str_rejects_invalid_utf8() {
     assert!(matches!(
-        take_str(&mut &[1, 0xFF][..]),
+        take_str_u8(&mut &[1, 0xFF][..]),
+        Err(Error::BadName(_))
+    ));
+}
+
+#[test]
+fn take_str_usize_reads_a_four_byte_length() {
+    let mut data = 3u32.to_le_bytes().to_vec();
+    data.extend_from_slice(b"abcrest");
+    let mut rest = &data[..];
+    assert_eq!(take_str_usize(&mut rest).unwrap(), "abc");
+    assert_eq!(rest, b"rest");
+}
+
+#[test]
+fn take_str_usize_holds_more_than_255_bytes() {
+    let long = "h".repeat(1000);
+    let mut data = (long.len() as u32).to_le_bytes().to_vec();
+    data.extend_from_slice(long.as_bytes());
+    assert_eq!(take_str_usize(&mut &data[..]).unwrap(), long);
+}
+
+#[test]
+fn take_str_usize_truncated_and_bad_utf8() {
+    assert!(matches!(
+        take_str_usize(&mut &[1, 0, 0][..]),
+        Err(Error::Truncated)
+    ));
+    assert!(matches!(
+        take_str_usize(&mut &[5, 0, 0, 0, b'a'][..]),
+        Err(Error::Truncated)
+    ));
+    assert!(matches!(
+        take_str_usize(&mut &[1, 0, 0, 0, 0xFF][..]),
         Err(Error::BadName(_))
     ));
 }

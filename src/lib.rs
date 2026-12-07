@@ -262,17 +262,19 @@ impl PyIndex {
     }
 
     /// Header + per unit (chunk u32, ptype u8, kind u8, len u64, roaring bytes).
-    fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+    fn to_bytes<'py>(&self, py: Python<'py>, dataset_hash: &str) -> PyResult<Bound<'py, PyBytes>> {
         let ix = self.ready()?;
-        let buf = py.allow_threads(|| ix.to_bytes());
+        let buf = py.allow_threads(|| ix.to_bytes(dataset_hash));
         Ok(PyBytes::new(py, &buf))
     }
-
+    /// Header + per unit (chunk u32, ptype u8, kind u8, len u64, roaring bytes).
     #[staticmethod]
-    fn from_bytes(data: &[u8]) -> PyResult<Self> {
-        Ok(Self {
-            state: State::Ready(Finalized::from_bytes(data)?),
-        })
+    fn from_bytes(data: &[u8], dataset_hash: &str, nchunks: usize) -> Option<Self> {
+        Finalized::from_bytes(data, dataset_hash, nchunks)
+            .ok()
+            .map(|ix| Self {
+                state: State::Ready(ix),
+            })
     }
 
     #[getter]

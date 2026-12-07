@@ -1,7 +1,7 @@
-//! Item 7: `to_bytes(hash)`, `from_bytes(data, hash, nchunks)`, `YTSI0003`.
-//! Enabled by `--features pending-persist`.
+//! Saving and loading a finalized index (TODO item 7): `to_bytes(hash)`,
+//! `from_bytes(data, hash, nchunks)`, and the stale checks.
 
-use super::{blob, Rng};
+use super::{blob, Rng, MAGIC_FINAL, MAGIC_PARTIAL};
 use crate::error::Error;
 use crate::index::{Builder, Finalized};
 
@@ -63,8 +63,8 @@ fn expect_err<T>(r: Result<T, Error>) -> Error {
 }
 
 #[test]
-fn bytes_start_with_the_new_magic() {
-    assert!(ready(None).to_bytes(HASH).starts_with(b"YTSI0003"));
+fn bytes_start_with_the_magic() {
+    assert!(ready(None).to_bytes(HASH).starts_with(MAGIC_FINAL));
 }
 
 #[test]
@@ -108,21 +108,42 @@ fn wrong_hash_or_chunk_count_is_stale() {
     let ix = ready(None);
     let b = ix.to_bytes(HASH);
     let n = ix.nchunks();
+    for other in ["other", "", "abc12", "abc1234"] {
+        match expect_err(Finalized::from_bytes(&b, other, n)) {
+            Error::StaleIndex { hash, expected } => {
+                assert_eq!((hash.as_str(), expected.as_str()), (HASH, other))
+            }
+            e => panic!("hash {other:?}: expected StaleIndex, got {e}"),
+        }
+    }
+    for m in [0, n - 1, n + 1] {
+        match expect_err(Finalized::from_bytes(&b, HASH, m)) {
+            Error::ChunkCountMismatch { expected, got } => assert_eq!((expected, got), (m, n)),
+            e => panic!("nchunks {m}: expected ChunkCountMismatch, got {e}"),
+        }
+    }
+}
+
+/// The hash is checked before nchunks, and both before the body: a stale
+/// file is reported as stale even if it's also damaged.
+#[test]
+fn stale_checks_come_before_the_body() {
+    let ix = ready(None);
+    let n = ix.nchunks();
+    let mut b = ix.to_bytes(HASH);
+    let last = b.len() - 1;
+    b.truncate(last); // damaged body
     assert!(matches!(
-        expect_err(Finalized::from_bytes(&b, "other", n)),
-        Error::Stale
-    ));
-    assert!(matches!(
-        expect_err(Finalized::from_bytes(&b, "", n)),
-        Error::Stale
-    ));
-    assert!(matches!(
-        expect_err(Finalized::from_bytes(&b, HASH, n - 1)),
-        Error::Stale
+        expect_err(Finalized::from_bytes(&b, "other", n + 1)),
+        Error::StaleIndex { .. }
     ));
     assert!(matches!(
         expect_err(Finalized::from_bytes(&b, HASH, n + 1)),
-        Error::Stale
+        Error::ChunkCountMismatch { .. }
+    ));
+    assert!(matches!(
+        expect_err(Finalized::from_bytes(&b, HASH, n)),
+        Error::Truncated
     ));
 }
 
@@ -143,7 +164,15 @@ fn any_hash_round_trips() {
 #[test]
 fn old_formats_are_bad_magic() {
     let b = ready(None).to_bytes(HASH);
-    for magic in [b"YTSI0001", b"YTSI0002", b"YTSI9999", b"\0\0\0\0\0\0\0\0"] {
+    let mut older = *MAGIC_FINAL;
+    older[7] -= 1; // the previous version
+    for magic in [
+        &older,
+        b"YTSI0001",
+        b"YTSI9999",
+        MAGIC_PARTIAL,
+        b"\0\0\0\0\0\0\0\0",
+    ] {
         let mut old = b.clone();
         old[..8].copy_from_slice(magic);
         assert!(
@@ -182,7 +211,7 @@ fn garbage_never_panics() {
     for len in [0, 1, 7, 8, 9, 64, 100, 1000] {
         let junk: Vec<u8> = (0..len).map(|_| rng.u64() as u8).collect();
         assert!(Finalized::from_bytes(&junk, HASH, 5).is_err());
-        let mut with_magic = b"YTSI0003".to_vec();
+        let mut with_magic = MAGIC_FINAL.to_vec();
         with_magic.extend(&junk);
         let _ = Finalized::from_bytes(&with_magic, HASH, 5);
     }

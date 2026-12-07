@@ -1,12 +1,21 @@
-use super::{blob, key, Rng};
+use super::{blob, key, Rng, MAGIC_FINAL, MAGIC_PARTIAL};
 use crate::error::Error;
 use crate::index::{Builder, Finalized};
 use crate::morton::morton;
 
 const BUDGET: usize = 65536;
-const HEADER: usize = 8 + 3 * 4 + 6 * 8 + 4 + 4; // magic, orders, edges, flags, nunits
-/// Byte offset of `nunits` (right after the flags).
-const NUNITS_AT: usize = HEADER - 4;
+/// The dataset hash every test in this file saves and loads with.
+const HASH: &str = "test-hash";
+/// Bytes before the shared body: magic, hash (u32 length + bytes), nchunks.
+const PRE: usize = 8 + 4 + HASH.len() + 4;
+/// Byte offsets in a final blob saved with `HASH`.
+const NCHUNKS_AT: usize = PRE - 4;
+const ORDER_AT: usize = PRE; // order, kernel_order, kernel_extra
+const EDGES_AT: usize = PRE + 3 * 4; // 6 x f64
+const FLAGS_AT: usize = EDGES_AT + 6 * 8;
+const NUNITS_AT: usize = FLAGS_AT + 4;
+/// Everything before the first record.
+const HEADER: usize = NUNITS_AT + 4;
 /// Name bytes in `built()`: 4 x "dm" + 4 x "gas" primary, 4 x "gas" kernel.
 const BUILT_NAME_BYTES: usize = 4 * 2 + 4 * 3 + 4 * 3;
 const UNIT_HEADER: usize = 4 + 1 + 1 + 8; // chunk, name length, kind, len (+ the name)
@@ -39,6 +48,18 @@ fn expect_err<T>(r: Result<T, Error>) -> Error {
         Ok(_) => panic!("expected an error"),
         Err(e) => e,
     }
+}
+
+/// The nchunks stored in `b`, or 0 if `b` is too short to hold it.
+fn stored_nchunks(b: &[u8]) -> usize {
+    b.get(NCHUNKS_AT..NCHUNKS_AT + 4)
+        .map_or(0, |x| u32::from_le_bytes(x.try_into().unwrap()) as usize)
+}
+
+/// Load a final blob with `HASH` and the nchunks it says it has, so tests of
+/// the body don't trip the stale checks first.
+fn load(b: &[u8]) -> Result<Finalized, Error> {
+    Finalized::from_bytes(b, HASH, stored_nchunks(b))
 }
 
 const CENTRES: [[f64; 3]; 4] = [
@@ -144,8 +165,8 @@ fn adding_twice_is_a_union() {
     let mut once = new([true; 3]);
     once.add(0, "dm".into(), &[a, b].concat(), None).unwrap();
     assert_eq!(
-        twice.finalize(None).to_bytes(),
-        once.finalize(None).to_bytes()
+        twice.finalize(None).to_bytes(HASH),
+        once.finalize(None).to_bytes(HASH)
     );
 }
 
@@ -166,7 +187,10 @@ fn add_order_does_not_matter() {
     for (c, p) in chunks.iter().enumerate().rev() {
         rev.add(c as u32, "dm".into(), p, None).unwrap();
     }
-    assert_eq!(fwd.finalize(None).to_bytes(), rev.finalize(None).to_bytes());
+    assert_eq!(
+        fwd.finalize(None).to_bytes(HASH),
+        rev.finalize(None).to_bytes(HASH)
+    );
 }
 
 fn rng_point(rng: &mut Rng) -> [f64; 3] {
@@ -468,26 +492,26 @@ fn coarsening_shrinks_the_index() {
 
 #[test]
 fn header_layout() {
-    let b = empty([true, false, true]).to_bytes();
+    let b = empty([true, false, true]).to_bytes(HASH);
     assert_eq!(b.len(), HEADER, "an empty index is just the header");
-    assert_eq!(&b[..8], b"YTSI0002");
+    assert_eq!(&b[..8], MAGIC_FINAL);
     let u32_at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
     let f64_at = |o: usize| f64::from_le_bytes(b[o..o + 8].try_into().unwrap());
     assert_eq!(
-        (u32_at(8), u32_at(12), u32_at(16)),
+        (u32_at(ORDER_AT), u32_at(ORDER_AT + 4), u32_at(ORDER_AT + 8)),
         (8, 6, 2),
         "order, kernel_order, extra"
     );
-    let edges: Vec<f64> = (0..6).map(|i| f64_at(20 + 8 * i)).collect();
+    let edges: Vec<f64> = (0..6).map(|i| f64_at(EDGES_AT + 8 * i)).collect();
     assert_eq!(edges, [-1.0, -2.0, -3.0, 1.0, 2.0, 3.0]);
-    assert_eq!(u32_at(68), 0b101, "periodic flags, bit i = axis i");
+    assert_eq!(u32_at(FLAGS_AT), 0b101, "periodic flags, bit i = axis i");
     assert_eq!(u32_at(NUNITS_AT), 0, "nunits of an empty index");
 }
 
 #[test]
 fn nunits_counts_primary_and_kernel_records() {
     let ix = ready([true; 3]);
-    let b = ix.to_bytes();
+    let b = ix.to_bytes(HASH);
     let n = u32::from_le_bytes(b[NUNITS_AT..NUNITS_AT + 4].try_into().unwrap());
     let s = ix.stats();
     assert_eq!(n as usize, s.units_primary + s.units_kernel);
@@ -499,11 +523,11 @@ fn nunits_counts_primary_and_kernel_records() {
 /// too large runs out of bytes (truncated).
 #[test]
 fn wrong_nunits_is_an_error() {
-    let b = ready([true; 3]).to_bytes();
+    let b = ready([true; 3]).to_bytes(HASH);
     for n in [0u32, 1, 11] {
         let mut m = b.clone();
         m[NUNITS_AT..NUNITS_AT + 4].copy_from_slice(&n.to_le_bytes());
-        let e = expect_err(Finalized::from_bytes(&m));
+        let e = expect_err(load(&m));
         assert!(
             matches!(e, Error::TrailingBytes { .. }),
             "nunits = {n}: {e}"
@@ -512,7 +536,7 @@ fn wrong_nunits_is_an_error() {
     for n in [13u32, 1000, u32::MAX] {
         let mut m = b.clone();
         m[NUNITS_AT..NUNITS_AT + 4].copy_from_slice(&n.to_le_bytes());
-        let e = expect_err(Finalized::from_bytes(&m));
+        let e = expect_err(load(&m));
         assert!(matches!(e, Error::Truncated), "nunits = {n}: {e}");
     }
 }
@@ -528,12 +552,12 @@ fn record_len(b: &[u8], at: usize) -> usize {
 /// The same unit twice (same kind) is rejected, not silently overwritten.
 #[test]
 fn duplicate_record_is_rejected() {
-    let b = ready([true; 3]).to_bytes();
+    let b = ready([true; 3]).to_bytes(HASH);
     let first = b[HEADER..HEADER + record_len(&b, HEADER)].to_vec();
     let mut m = b.clone();
     m.extend_from_slice(&first);
     m[NUNITS_AT..NUNITS_AT + 4].copy_from_slice(&13u32.to_le_bytes());
-    match expect_err(Finalized::from_bytes(&m)) {
+    match expect_err(load(&m)) {
         Error::DuplicateUnit { chunk, ptype } => assert_eq!((chunk, ptype.as_str()), (0, "dm")),
         e => panic!("expected DuplicateUnit, got {e}"),
     }
@@ -544,8 +568,8 @@ fn duplicate_record_is_rejected() {
 fn same_unit_in_primary_and_kernel_is_not_a_duplicate() {
     let mut ix = Builder::new(8, 6, 2, [0.0; 3], [1.0; 3], [true; 3]).unwrap();
     ix.add(0, "gas".into(), &[[0.5; 3]], Some(&[0.1])).unwrap();
-    let b = ix.finalize(None).to_bytes();
-    assert!(Finalized::from_bytes(&b).is_ok());
+    let b = ix.finalize(None).to_bytes(HASH);
+    assert!(load(&b).is_ok());
 }
 
 #[test]
@@ -557,8 +581,11 @@ fn flags_cover_each_axis() {
         ([false, false, true], 4),
         ([true; 3], 7),
     ] {
-        let b = empty(periodic).to_bytes();
-        assert_eq!(u32::from_le_bytes(b[68..72].try_into().unwrap()), flags);
+        let b = empty(periodic).to_bytes(HASH);
+        assert_eq!(
+            u32::from_le_bytes(b[FLAGS_AT..FLAGS_AT + 4].try_into().unwrap()),
+            flags
+        );
     }
 }
 
@@ -568,7 +595,7 @@ fn byte_length_matches_stats() {
     let s = ix.stats();
     let units = s.units_primary + s.units_kernel;
     assert_eq!(
-        ix.to_bytes().len(),
+        ix.to_bytes(HASH).len(),
         HEADER
             + UNIT_HEADER * units
             + BUILT_NAME_BYTES
@@ -591,9 +618,9 @@ fn stats_counts_units() {
 #[test]
 fn round_trip_keeps_everything() {
     let ix = built_in(LEFT, RIGHT, [true, false, true]).finalize(Some(3));
-    let bytes = ix.to_bytes();
-    let back = Finalized::from_bytes(&bytes).unwrap();
-    assert_eq!(back.to_bytes(), bytes);
+    let bytes = ix.to_bytes(HASH);
+    let back = load(&bytes).unwrap();
+    assert_eq!(back.to_bytes(HASH), bytes);
     // distinct kernel_order and extra: catches them being swapped
     assert_eq!(
         (back.order(), back.kernel_order(), back.kernel_extra()),
@@ -616,7 +643,7 @@ fn round_trip_keeps_everything() {
 #[test]
 fn round_trip_keeps_stats() {
     let ix = ready([true; 3]);
-    let back = Finalized::from_bytes(&ix.to_bytes()).unwrap();
+    let back = load(&ix.to_bytes(HASH)).unwrap();
     let (a, b) = (ix.stats(), back.stats());
     assert_eq!(
         (
@@ -645,15 +672,12 @@ fn magic_of(e: Error) -> ([u8; 8], [u8; 8]) {
 #[test]
 fn bad_magic_reports_what_it_got_and_wanted() {
     assert_eq!(
-        magic_of(expect_err(Finalized::from_bytes(b"YTSI00XX"))),
-        (*b"YTSI00XX", *b"YTSI0002")
+        magic_of(expect_err(load(b"YTSI00XX"))),
+        (*b"YTSI00XX", *MAGIC_FINAL)
     );
-    let mut b = empty([true; 3]).to_bytes();
+    let mut b = empty([true; 3]).to_bytes(HASH);
     b[7] = b'1'; // YTSI0001: the old format
-    assert_eq!(
-        magic_of(expect_err(Finalized::from_bytes(&b))),
-        (*b"YTSI0001", *b"YTSI0002")
-    );
+    assert_eq!(magic_of(expect_err(load(&b))), (*b"YTSI0001", *MAGIC_FINAL));
 }
 
 /// Inputs shorter than the magic are BadMagic, not a panic. What `received`
@@ -661,10 +685,10 @@ fn bad_magic_reports_what_it_got_and_wanted() {
 #[test]
 fn input_shorter_than_the_magic_is_bad_magic() {
     for data in [&b""[..], b"Y", b"YTSI000"] {
-        let (_, expected) = magic_of(expect_err(Finalized::from_bytes(data)));
-        assert_eq!(&expected, b"YTSI0002", "{data:?}");
+        let (_, expected) = magic_of(expect_err(load(data)));
+        assert_eq!(&expected, MAGIC_FINAL, "{data:?}");
         let (_, expected) = magic_of(expect_err(Builder::from_partial_bytes(data)));
-        assert_eq!(&expected, b"YTSP0002", "{data:?}");
+        assert_eq!(&expected, MAGIC_PARTIAL, "{data:?}");
     }
 }
 
@@ -673,15 +697,15 @@ fn partial_and_final_blobs_are_rejected_by_each_other() {
     let mut ix = Builder::new(8, 7, 2, [0.0; 3], [1.0; 3], [true; 3]).unwrap();
     ix.add(0, "gas".into(), &[[0.5; 3]], Some(&[0.1])).unwrap();
     let partial = ix.to_partial_bytes();
-    assert_eq!(&partial[..8], b"YTSP0002");
+    assert_eq!(&partial[..8], MAGIC_PARTIAL);
     assert_eq!(
-        magic_of(expect_err(Finalized::from_bytes(&partial))),
-        (*b"YTSP0002", *b"YTSI0002")
+        magic_of(expect_err(load(&partial))),
+        (*MAGIC_PARTIAL, *MAGIC_FINAL)
     );
-    let fin = ix.finalize(None).to_bytes();
+    let fin = ix.finalize(None).to_bytes(HASH);
     assert_eq!(
         magic_of(expect_err(Builder::from_partial_bytes(&fin))),
-        (*b"YTSI0002", *b"YTSP0002")
+        (*MAGIC_FINAL, *MAGIC_PARTIAL)
     );
 }
 
@@ -702,16 +726,16 @@ fn partial_round_trip_is_byte_identical() {
     assert_eq!(back.to_partial_bytes(), b);
     // finalizing either gives the same index
     assert_eq!(
-        back.finalize(Some(3)).to_bytes(),
-        ix.finalize(Some(3)).to_bytes()
+        back.finalize(Some(3)).to_bytes(HASH),
+        ix.finalize(Some(3)).to_bytes(HASH)
     );
 }
 
 #[test]
 fn truncated_header() {
-    let b = empty([true; 3]).to_bytes();
+    let b = empty([true; 3]).to_bytes(HASH);
     for len in 8..HEADER {
-        let e = expect_err(Finalized::from_bytes(&b[..len]));
+        let e = expect_err(load(&b[..len]));
         assert!(matches!(e, Error::Truncated), "len {len}: {e}");
     }
 }
@@ -720,9 +744,9 @@ fn truncated_header() {
 /// index. Before `nunits`, a cut exactly between two records was accepted.
 #[test]
 fn every_truncation_is_an_error() {
-    let b = ready([true; 3]).to_bytes();
+    let b = ready([true; 3]).to_bytes(HASH);
     for len in 0..b.len() {
-        let e = expect_err(Finalized::from_bytes(&b[..len]));
+        let e = expect_err(load(&b[..len]));
         if len < 8 {
             assert!(matches!(e, Error::BadMagic { .. }), "len {len}: {e}");
         } else {
@@ -744,12 +768,12 @@ fn every_truncation_is_an_error() {
 /// the start of a record, or a whole second blob.
 #[test]
 fn trailing_bytes_are_an_error() {
-    let b = ready([true; 3]).to_bytes();
+    let b = ready([true; 3]).to_bytes(HASH);
     let record_start = b[HEADER..HEADER + UNIT_HEADER + 10].to_vec(); // looks like a record header
     for extra in [vec![0u8], vec![1, 2, 3], record_start, b.clone()] {
         let mut m = b.clone();
         m.extend_from_slice(&extra);
-        match expect_err(Finalized::from_bytes(&m)) {
+        match expect_err(load(&m)) {
             Error::TrailingBytes { got } => assert_eq!(got, extra.len()),
             e => panic!(
                 "{} extra bytes: expected TrailingBytes, got {e}",
@@ -761,43 +785,31 @@ fn trailing_bytes_are_an_error() {
 
 #[test]
 fn unknown_flag_bits_are_rejected() {
-    let mut b = empty([true; 3]).to_bytes();
-    b[68..72].copy_from_slice(&0b1111u32.to_le_bytes());
-    assert!(matches!(
-        expect_err(Finalized::from_bytes(&b)),
-        Error::BadFlags(0b1111)
-    ));
+    let mut b = empty([true; 3]).to_bytes(HASH);
+    b[FLAGS_AT..FLAGS_AT + 4].copy_from_slice(&0b1111u32.to_le_bytes());
+    assert!(matches!(expect_err(load(&b)), Error::BadFlags(0b1111)));
 }
 
 #[test]
 fn order_above_10_in_file_is_rejected() {
-    let mut b = empty([true; 3]).to_bytes();
-    b[8..12].copy_from_slice(&11u32.to_le_bytes());
-    assert!(matches!(
-        expect_err(Finalized::from_bytes(&b)),
-        Error::BadOrder(11)
-    ));
+    let mut b = empty([true; 3]).to_bytes(HASH);
+    b[ORDER_AT..ORDER_AT + 4].copy_from_slice(&11u32.to_le_bytes());
+    assert!(matches!(expect_err(load(&b)), Error::BadOrder(11)));
 }
 
 #[test]
 fn unknown_unit_kind_is_rejected() {
-    let mut b = ready([true; 3]).to_bytes();
+    let mut b = ready([true; 3]).to_bytes(HASH);
     b[HEADER + 4 + 1 + 2] = 2; // kind byte of the first unit, (0, "dm")
-    assert!(matches!(
-        expect_err(Finalized::from_bytes(&b)),
-        Error::BadKind(2)
-    ));
+    assert!(matches!(expect_err(load(&b)), Error::BadKind(2)));
 }
 
 #[test]
 fn corrupt_roaring_data_is_rejected() {
-    let mut b = ready([true; 3]).to_bytes();
+    let mut b = ready([true; 3]).to_bytes(HASH);
     let start = HEADER + UNIT_HEADER + 2; // first unit's name is "dm"
     b[start..start + 4].copy_from_slice(&[0xFF; 4]); // the Roaring cookie
-    assert!(matches!(
-        expect_err(Finalized::from_bytes(&b)),
-        Error::Roaring(_)
-    ));
+    assert!(matches!(expect_err(load(&b)), Error::Roaring(_)));
 }
 
 // ------------------------------------------------------------------ errors
@@ -893,7 +905,7 @@ fn nchunks_counts_chunks_added_with_no_particles() {
         assert_eq!(ix.nchunks(), 6);
         let ix = ix.finalize(coarsen);
         assert_eq!(ix.nchunks(), 6, "coarsen {coarsen:?}");
-        let back = Finalized::from_bytes(&ix.to_bytes()).unwrap();
+        let back = load(&ix.to_bytes(HASH)).unwrap();
         assert_eq!(back.nchunks(), 6, "round trip, coarsen {coarsen:?}");
     }
 }

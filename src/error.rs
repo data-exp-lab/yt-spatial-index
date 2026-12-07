@@ -29,6 +29,10 @@ pub(crate) enum Error {
     },
     BadFlags(u32),
     BadKind(u8),
+    ChunkCountMismatch {
+        expected: usize,
+        got: usize,
+    },
     Roaring(String),
     HsmlLength {
         hsml: usize,
@@ -42,6 +46,10 @@ pub(crate) enum Error {
     BadRange {
         lo: u64,
         hi: u64,
+    },
+    StaleIndex {
+        hash: String,
+        expected: String,
     },
 }
 
@@ -96,6 +104,16 @@ impl std::fmt::Display for Error {
                 f,
                 "parameter mismatch: order {} vs {}, kernel {} vs {}, extra {} vs {}, left {:?} vs {:?}, right {:?} vs {:?}, periodic {:?} vs {:?}",
                 order_expected, order_got, kernel_expected, kernel_got, extra_expected, extra_got, left_expected, left_got, right_expected, right_got, periodic_expected, periodic_got
+            ),
+            Self::StaleIndex { hash, expected } => write!(
+                f,
+                "stale index: hash {} does not match expected {}",
+                hash, expected
+            ),
+            Self::ChunkCountMismatch { expected, got } => write!(
+                f,
+                "chunk count mismatch: expected {} chunks, got {}",
+                expected, got
             ),
         }
     }

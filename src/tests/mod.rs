@@ -12,13 +12,15 @@ mod kernel;
 mod keys;
 mod merge;
 mod morton;
+mod persist;
 mod select;
 
-// Tests for TODO items not implemented yet; see TODO.md.
-#[cfg(feature = "pending-persist")]
-mod pending_persist;
-
 use crate::morton::{cell, morton};
+
+/// The magics the library writes. Keep in step with `MAGICI` / `MAGICP` in
+/// `index.rs`; tests use these instead of spelling the bytes out.
+pub(crate) const MAGIC_FINAL: &[u8; 8] = b"YTSI0002";
+pub(crate) const MAGIC_PARTIAL: &[u8; 8] = b"YTSP0002";
 
 /// Small deterministic RNG (splitmix64), so the tests need no extra crates.
 pub(crate) struct Rng(u64);
