@@ -8,6 +8,7 @@ mod coarsen_reference;
 mod correctness;
 mod domain;
 mod format;
+mod golden;
 mod index;
 mod kernel;
 mod keys;
@@ -18,10 +19,12 @@ mod select;
 
 use crate::morton::{cell, morton};
 
-/// The magics the library writes. Keep in step with `MAGICI` / `MAGICP` in
-/// `index.rs`; tests use these instead of spelling the bytes out.
-pub(crate) const MAGIC_FINAL: &[u8; 8] = b"YTSI0002";
-pub(crate) const MAGIC_PARTIAL: &[u8; 8] = b"YTSP0002";
+/// The 8-byte headers the library writes, from the one definition in
+/// `format.rs` (tag, format version, kind); tests use these instead of
+/// spelling the bytes out. `format::header_is_tag_version_kind` pins the
+/// literal bytes.
+pub(crate) const MAGIC_FINAL: &[u8; 8] = &crate::format::header(crate::format::FileKind::Final);
+pub(crate) const MAGIC_PARTIAL: &[u8; 8] = &crate::format::header(crate::format::FileKind::Partial);
 
 /// Small deterministic RNG (splitmix64), so the tests need no extra crates.
 pub(crate) struct Rng(u64);

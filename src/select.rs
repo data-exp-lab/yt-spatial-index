@@ -12,10 +12,26 @@ pub(crate) enum Sel {
     Box {
         lo: [f64; 3],
         hi: [f64; 3],
+        periodic: [bool; 3],
     },
 }
 
 impl Sel {
+    pub(crate) fn new_box(lo: [f64; 3], hi: [f64; 3], periodic: [bool; 3]) -> Self {
+        let (mut lo, mut hi) = (lo, hi);
+        for ax in 0..3 {
+            if periodic[ax] {
+                // the input values are always pre-normalized, so 1.0 for domain
+                // width is right
+                let d = lo[ax].rem_euclid(1.0) - lo[ax];
+                lo[ax] += d;
+                hi[ax] += d;
+            }
+        }
+
+        Sel::Box { lo, hi, periodic }
+    }
+
     /// (inside, outside) for node box [lo, hi].
     pub(crate) fn classify(&self, lo: [f64; 3], hi: [f64; 3]) -> (bool, bool) {
         match self {
@@ -46,15 +62,32 @@ impl Sel {
                 }
                 (inside, outside)
             }
-            Sel::Box { lo: blo, hi: bhi } => {
+            Sel::Box {
+                lo: my_lo, // this is the field `lo` on our selector to check against
+                hi: my_hi, // this is the field `hi` on our selector to check against
+                periodic,
+            } => {
                 let mut inside = true;
                 let mut outside = false;
-                for ax in 0..3 {
-                    if !(lo[ax] >= blo[ax] && hi[ax] <= bhi[ax]) {
-                        inside = false;
+                // in yt, returning 0 means outside = true.  returning 1 means
+                // inside = true.  returning 2 means partial = true.
+                let hishift = [0, 1, 2].map(|ax| {
+                    if periodic[ax] {
+                        my_hi[ax] - 1.0
+                    } else {
+                        f64::NEG_INFINITY
                     }
-                    if hi[ax] <= blo[ax] || lo[ax] >= bhi[ax] {
+                });
+                for ax in 0..3 {
+                    if (hi[ax] <= my_lo[ax] && lo[ax] >= hishift[ax]) || (lo[ax] >= my_hi[ax]) {
                         outside = true;
+                    }
+                    if lo[ax] < hishift[ax] {
+                        if hi[ax] > hishift[ax] {
+                            inside = false;
+                        }
+                    } else if lo[ax] < my_lo[ax] || hi[ax] > my_hi[ax] {
+                        inside = false;
                     }
                 }
                 (inside, outside)

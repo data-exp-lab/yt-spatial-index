@@ -114,6 +114,39 @@ def test_tiny_budget_never_misses(built, ds):
                    *ds.truth_sphere(c, 5.0), f"budget {budget}")
 
 
+def _same(a, b):
+    """Two Selections pick the same chunks for every ptype."""
+    for x, y in ((a.primary, b.primary), (a.kernel, b.kernel)):
+        assert set(x) == set(y)
+        for pt in x:
+            assert as_set(x[pt]) == as_set(y[pt]), pt
+
+
+def test_default_budget_is_4096(ysi, built, ds):
+    """4096 nodes: on the real datasets 3-6x faster than 65536 for at most a
+    few more chunks (yt-chunking-notes/roaring/YT_MOCK.md, "Budget")."""
+    for name in ("select_sphere", "select_box"):
+        sig = getattr(ysi.Index, name).__text_signature__
+        assert "budget=4096" in sig, f"{name}{sig}"
+    for c in ds.centres:
+        _same(built.select_sphere(c, 5.0), built.select_sphere(c, 5.0, budget=4096))
+        lo, hi = np.asarray(c) - 4.0, np.asarray(c) + 4.0
+        _same(built.select_box(list(lo), list(hi)), built.select_box(list(lo), list(hi), budget=4096))
+
+
+def test_default_budget_never_misses(built, ds):
+    for c in ds.centres:
+        for r in (0.5, 5.0, 20.0):
+            _check(built.select_sphere(c, r), *ds.truth_sphere(c, r), f"r {r}")
+
+
+def test_morton_helper_is_private(ysi):
+    """`morton_keys` became `_morton_keys` before the first release: a test
+    helper, not public API."""
+    assert hasattr(ysi, "_morton_keys")
+    assert not hasattr(ysi, "morton_keys")
+
+
 def test_select_ranges_never_misses_particle_keys(ysi, slab):
     """Each particle's own key (computed independently here, in yt bit
     order) finds its chunk."""

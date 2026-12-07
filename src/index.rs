@@ -1,6 +1,9 @@
 use crate::coarsen::coarsen_units;
 use crate::error::{check_same, Error};
-use crate::format::{take, take_f64_le, take_str_u64, take_str_u8, take_u32_le, take_u64_le};
+use crate::format::{
+    check_header, header, take, take_f64_le, take_str_u64, take_str_u8, take_u32_le, take_u64_le,
+    FileKind,
+};
 use crate::kernel::kernel_bitmap;
 use crate::morton::{cell, morton};
 use crate::select::{selector_bitmap, Sel};
@@ -9,25 +12,10 @@ use roaring::RoaringBitmap;
 use std::collections::BTreeMap;
 use std::marker::PhantomData; // this is neat. I like this.
 
-const MAGICI: &[u8; 8] = b"YTSI0002";
-const MAGICP: &[u8; 8] = b"YTSP0002";
-
 pub(crate) type Unit = (u32, String); // (chunk, ptype)
 
 pub(crate) struct Building;
 pub(crate) struct Ready;
-
-fn check_magic<'a>(data: &'a [u8], expected: &[u8; 8]) -> Result<&'a [u8], Error> {
-    data.strip_prefix(expected).ok_or_else(|| {
-        let mut received = [0u8; 8];
-        let n = data.len().min(8);
-        received[..n].copy_from_slice(&data[..n]);
-        Error::BadMagic {
-            received,
-            expected: *expected,
-        }
-    })
-}
 
 struct Data {
     pub order: u32,
@@ -344,14 +332,14 @@ impl Index<Building> {
 
     pub fn to_partial_bytes(&self) -> Vec<u8> {
         let mut buf: Vec<u8> = Vec::new();
-        buf.extend_from_slice(MAGICP);
+        buf.extend_from_slice(&header(FileKind::Partial));
         // No hash or nchunks
         self.write_body(&mut buf);
         buf
     }
 
     pub fn from_partial_bytes(data: &[u8]) -> Result<Self, Error> {
-        let rest = check_magic(data, MAGICP)?;
+        let rest = check_header(data, FileKind::Partial)?;
         Self::read_body(rest)
     }
 
@@ -383,7 +371,7 @@ impl Index<Building> {
 impl Index<Ready> {
     pub fn to_bytes(&self, dataset_hash: &str) -> Vec<u8> {
         let mut buf: Vec<u8> = Vec::new();
-        buf.extend_from_slice(MAGICI);
+        buf.extend_from_slice(&header(FileKind::Final));
         // This is where we put the hash and nchunks
         buf.extend_from_slice((dataset_hash.len() as u64).to_le_bytes().as_ref());
         buf.extend_from_slice(dataset_hash.as_bytes());
@@ -394,7 +382,7 @@ impl Index<Ready> {
     }
 
     pub fn from_bytes(data: &[u8], dataset_hash: &str, nchunks: usize) -> Result<Self, Error> {
-        let mut rest = check_magic(data, MAGICI)?;
+        let mut rest = check_header(data, FileKind::Final)?;
         let idataset_hash = take_str_u64(&mut rest)?;
         if dataset_hash != idataset_hash {
             return Err(Error::StaleIndex {
@@ -482,7 +470,7 @@ impl Index<Ready> {
     ) -> (Hits, Hits) {
         let lo = self.to_unit(left);
         let hi = self.to_unit(right);
-        let sel = Sel::Box { lo, hi };
+        let sel = Sel::new_box(lo, hi, self.periodic());
         self.select(&sel, budget, ptypes)
     }
 }

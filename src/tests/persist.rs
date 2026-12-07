@@ -161,27 +161,37 @@ fn any_hash_round_trips() {
     }
 }
 
+/// Other format versions are BadVersion; the other kind is WrongFileKind;
+/// anything that isn't our header (including the pre-release string magics
+/// and a set reserved byte) is BadMagic. `from_bytes` in Python returns
+/// None for all of them.
 #[test]
-fn old_formats_are_bad_magic() {
+fn other_versions_kinds_and_foreign_headers_are_rejected() {
     let b = ready(None).to_bytes(HASH);
-    let mut older = *MAGIC_FINAL;
-    older[7] -= 1; // the previous version
-    for magic in [
-        &older,
+    let with = |h: &[u8; 8]| {
+        let mut x = b.clone();
+        x[..8].copy_from_slice(h);
+        expect_err(Finalized::from_bytes(&x, HASH, 5))
+    };
+    for v in [0u16, 2, 0x0100, u16::MAX] {
+        let mut h = *MAGIC_FINAL;
+        h[4..6].copy_from_slice(&v.to_le_bytes());
+        match with(&h) {
+            Error::BadVersion { found, supported } => assert_eq!((found, supported), (v, 1)),
+            e => panic!("version {v}: expected BadVersion, got {e}"),
+        }
+    }
+    assert!(matches!(with(MAGIC_PARTIAL), Error::WrongFileKind { .. }));
+    let mut reserved = *MAGIC_FINAL;
+    reserved[7] = 1;
+    for h in [
         b"YTSI0001",
-        b"YTSI9999",
-        MAGIC_PARTIAL,
+        b"YTSI0002",
+        b"YTSP0002",
         b"\0\0\0\0\0\0\0\0",
+        &reserved,
     ] {
-        let mut old = b.clone();
-        old[..8].copy_from_slice(magic);
-        assert!(
-            matches!(
-                expect_err(Finalized::from_bytes(&old, HASH, 5)),
-                Error::BadMagic { .. }
-            ),
-            "{magic:?}"
-        );
+        assert!(matches!(with(h), Error::BadMagic { .. }), "{h:?}");
     }
 }
 

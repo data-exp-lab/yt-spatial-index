@@ -1,12 +1,39 @@
 [build-system]
-requires = ["maturin>=1.5,<2"]
+requires = ["maturin>=1.9,<2"]
 build-backend = "maturin"
 
 [project]
 name = "yt-spatial-index"
-version = "0.1.0"
+dynamic = ["version"]  # from Cargo.toml
+description = "Single-level Morton/Roaring-bitmap particle index for yt"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [{ name = "Matthew Turk" }]
 requires-python = ">=3.10"
 dependencies = ["numpy"]
+keywords = ["yt", "astronomy", "particles", "spatial index", "roaring bitmap"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Astronomy",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+
+[project.urls]
+Homepage = "https://github.com/data-exp-lab/yt-spatial-index"
+Source = "https://github.com/data-exp-lab/yt-spatial-index"
+Issues = "https://github.com/data-exp-lab/yt-spatial-index/issues"
+
+[project.optional-dependencies]
+test = ["pytest"]
 
 [tool.maturin]
 features = ["pyo3/extension-module"]
+strip = true
+# planning notes stay out of the sdist
+exclude = [{ path = "TODO*.md", format = "sdist" }]

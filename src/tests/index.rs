@@ -672,12 +672,13 @@ fn magic_of(e: Error) -> ([u8; 8], [u8; 8]) {
 #[test]
 fn bad_magic_reports_what_it_got_and_wanted() {
     assert_eq!(
-        magic_of(expect_err(load(b"YTSI00XX"))),
-        (*b"YTSI00XX", *MAGIC_FINAL)
+        magic_of(expect_err(load(b"NOTYTSI!"))),
+        (*b"NOTYTSI!", *MAGIC_FINAL)
     );
+    // the pre-release string magics: tag matches, reserved byte doesn't
     let mut b = empty([true; 3]).to_bytes(HASH);
-    b[7] = b'1'; // YTSI0001: the old format
-    assert_eq!(magic_of(expect_err(load(&b))), (*b"YTSI0001", *MAGIC_FINAL));
+    b[..8].copy_from_slice(b"YTSI0002");
+    assert_eq!(magic_of(expect_err(load(&b))), (*b"YTSI0002", *MAGIC_FINAL));
 }
 
 /// Inputs shorter than the magic are BadMagic, not a panic. What `received`
@@ -698,15 +699,15 @@ fn partial_and_final_blobs_are_rejected_by_each_other() {
     ix.add(0, "gas".into(), &[[0.5; 3]], Some(&[0.1])).unwrap();
     let partial = ix.to_partial_bytes();
     assert_eq!(&partial[..8], MAGIC_PARTIAL);
-    assert_eq!(
-        magic_of(expect_err(load(&partial))),
-        (*MAGIC_PARTIAL, *MAGIC_FINAL)
-    );
+    match expect_err(load(&partial)) {
+        Error::WrongFileKind { found, expected } => assert_eq!((found, expected), (1, 0)),
+        e => panic!("expected WrongFileKind, got {e}"),
+    }
     let fin = ix.finalize(None).to_bytes(HASH);
-    assert_eq!(
-        magic_of(expect_err(Builder::from_partial_bytes(&fin))),
-        (*MAGIC_FINAL, *MAGIC_PARTIAL)
-    );
+    match expect_err(Builder::from_partial_bytes(&fin)) {
+        Error::WrongFileKind { found, expected } => assert_eq!((found, expected), (0, 1)),
+        e => panic!("expected WrongFileKind, got {e}"),
+    }
 }
 
 #[test]

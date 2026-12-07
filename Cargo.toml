@@ -2,16 +2,25 @@
 name = "yt-spatial-index"
 version = "0.1.0"
 edition = "2021"
+description = "Single-level Morton/Roaring-bitmap particle index for yt"
+license = "BSD-3-Clause"
+repository = "https://github.com/data-exp-lab/yt-spatial-index"
+readme = "README.md"
 
 [lib]
 name = "yt_spatial_index"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pyo3 = { version = "0.25", features = ["extension-module", "abi3-py310"] }
-numpy = "0.25"
+# extension-module is enabled by maturin only (pyproject.toml), so that
+# `cargo test` still links against libpython.
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+numpy = "0.30"
 roaring = "0.12"
 rayon = "1.10"
 
-[profile.release]
+# Release builds (and wheels) carry no debuginfo. For profiling:
+#   cargo build --profile profiling
+[profile.profiling]
+inherits = "release"
 debug = 1

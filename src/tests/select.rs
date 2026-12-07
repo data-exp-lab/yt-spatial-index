@@ -1,4 +1,7 @@
+use std::collections::BTreeSet;
+
 use super::{in_domain, key, wrap, Rng};
+use crate::morton::morton;
 use crate::select::{selector_bitmap, Sel};
 
 const BUDGET: usize = 65536;
@@ -12,6 +15,7 @@ fn box_classify() {
     let sel = Sel::Box {
         lo: [0.25; 3],
         hi: [0.75; 3],
+        periodic: NONPER,
     };
     assert_eq!(sel.classify([0.25; 3], [0.5; 3]), (true, false), "inside");
     assert_eq!(
@@ -68,6 +72,7 @@ fn whole_domain_box_is_every_key() {
         &Sel::Box {
             lo: [0.0; 3],
             hi: [1.0; 3],
+            periodic: NONPER,
         },
         6,
         BUDGET,
@@ -82,6 +87,7 @@ fn aligned_octant_box_is_exact() {
         &Sel::Box {
             lo: [0.0; 3],
             hi: [0.5; 3],
+            periodic: NONPER,
         },
         4,
         BUDGET,
@@ -97,7 +103,15 @@ fn aligned_cell_box_is_one_key() {
     let w = 1.0 / 32.0;
     let lo = [3.0 * w, 17.0 * w, 30.0 * w];
     let hi = lo.map(|v| v + w);
-    let b = selector_bitmap(&Sel::Box { lo, hi }, n, BUDGET);
+    let b = selector_bitmap(
+        &Sel::Box {
+            lo,
+            hi,
+            periodic: NONPER,
+        },
+        n,
+        BUDGET,
+    );
     assert_eq!(b.len(), 1);
     assert!(b.contains(key([lo[0] + w / 2.0, lo[1] + w / 2.0, lo[2] + w / 2.0], n)));
 }
@@ -113,7 +127,15 @@ fn box_covers_points_inside() {
             rng.range(0.0, 0.8),
         ];
         let hi = lo.map(|v| v + rng.range(0.001, 0.2));
-        let b = selector_bitmap(&Sel::Box { lo, hi }, n, BUDGET);
+        let b = selector_bitmap(
+            &Sel::Box {
+                lo,
+                hi,
+                periodic: NONPER,
+            },
+            n,
+            BUDGET,
+        );
         for _ in 0..200 {
             let p = [0, 1, 2].map(|ax| rng.range(lo[ax], hi[ax]));
             assert!(b.contains(key(p, n)), "box {lo:?}..{hi:?} p {p:?}");
@@ -330,4 +352,173 @@ fn ellipsoid_wraps_only_on_periodic_axes() {
     assert!(!only_y.contains(wrapped_x) && only_y.contains(wrapped_y));
     let only_x = sel([true, false, true]);
     assert!(only_x.contains(wrapped_x) && !only_x.contains(wrapped_y));
+}
+
+// ------------------------------------------------------------------ periodic boxes (TODO item 12)
+//
+// Unit coordinates, as `Sel` sees them. A box may extend up to one width past
+// the domain on a periodic axis and wraps there; on other axes it is clipped.
+// Each axis wraps independently (a box across a corner has images shifted on
+// two or three axes at once).
+
+/// Through `Sel::new_box`, as `select_box` builds it: on periodic axes the
+/// box is moved so its low edge is in [0, 1), which `classify` relies on.
+fn pbox(lo: [f64; 3], hi: [f64; 3], periodic: [bool; 3]) -> Sel {
+    Sel::new_box(lo, hi, periodic)
+}
+
+#[test]
+fn periodic_box_classify_sees_images() {
+    // box across the low x face; the node sits just inside the high x face
+    let (lo, hi) = ([-0.1, 0.4, 0.4], [0.05, 0.6, 0.6]);
+    let node = ([0.95, 0.45, 0.45], [1.0, 0.55, 0.55]);
+    assert_eq!(
+        pbox(lo, hi, PER).classify(node.0, node.1),
+        (true, false),
+        "periodic: inside the +1 image"
+    );
+    assert!(
+        pbox(lo, hi, NONPER).classify(node.0, node.1).1,
+        "non-periodic: outside"
+    );
+    // a node half covered by the image is partial, not inside
+    let half = ([0.875, 0.45, 0.45], [1.0, 0.55, 0.55]);
+    assert_eq!(pbox(lo, hi, PER).classify(half.0, half.1), (false, false));
+    // a box ending exactly at the low face reaches the high side only by wrapping
+    let edge = pbox([-0.25, 0.0, 0.0], [0.0, 1.0, 1.0], [true, false, false]);
+    assert_eq!(
+        edge.classify([0.75, 0.0, 0.0], [1.0, 1.0, 1.0]),
+        (true, false)
+    );
+    assert!(
+        edge.classify([0.0, 0.0, 0.0], [0.25, 1.0, 1.0]).1,
+        "touching is outside"
+    );
+}
+
+#[test]
+fn periodic_box_wraps_only_on_periodic_axes() {
+    let sel = |periodic| {
+        selector_bitmap(
+            &pbox([-0.03, -0.03, 0.45], [0.03, 0.03, 0.55], periodic),
+            7,
+            BUDGET,
+        )
+    };
+    let wrapped_x = key([0.99, 0.01, 0.5], 7);
+    let wrapped_y = key([0.01, 0.99, 0.5], 7);
+    let wrapped_xy = key([0.99, 0.99, 0.5], 7);
+    let own = key([0.01, 0.01, 0.5], 7);
+    let all = sel(PER);
+    assert!(all.contains(own) && all.contains(wrapped_x) && all.contains(wrapped_y));
+    assert!(
+        all.contains(wrapped_xy),
+        "the corner image is shifted on two axes"
+    );
+    let none = sel(NONPER);
+    assert!(none.contains(own));
+    assert!(!none.contains(wrapped_x) && !none.contains(wrapped_y) && !none.contains(wrapped_xy));
+    let only_y = sel([false, true, true]);
+    assert!(!only_y.contains(wrapped_x) && only_y.contains(wrapped_y));
+    assert!(!only_y.contains(wrapped_xy));
+}
+
+/// Every point of the box, wrapped into the domain on periodic axes (and
+/// dropped where it leaves a non-periodic axis), is in the bitmap.
+#[test]
+fn periodic_box_covers_every_point_of_every_image() {
+    let mut rng = Rng::new(190);
+    let n = 7;
+    for periodic in [PER, [true, false, true], [false, true, false]] {
+        for _ in 0..40 {
+            let lo = [0, 1, 2].map(|_| rng.range(-0.4, 1.0));
+            let hi = lo.map(|v| v + rng.range(0.005, 0.5));
+            let b = selector_bitmap(&pbox(lo, hi, periodic), n, BUDGET);
+            for _ in 0..200 {
+                let p = [0, 1, 2].map(|ax| rng.range(lo[ax], hi[ax]));
+                let q = [0, 1, 2].map(|ax| {
+                    if periodic[ax] {
+                        p[ax].rem_euclid(1.0)
+                    } else {
+                        p[ax]
+                    }
+                });
+                if !in_domain(q) {
+                    continue;
+                }
+                assert!(
+                    b.contains(key(q, n)),
+                    "{periodic:?} box {lo:?}..{hi:?} p {p:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Brute force at order 4: the bitmap is exactly the cells that overlap some
+/// image of the box (shifts -1, 0, +1 on periodic axes, chosen per axis).
+/// With this budget every descent reaches the finest level, so a cell
+/// missing means a node wrongly called outside, and an extra cell means a
+/// node wrongly called inside.
+#[test]
+fn periodic_box_bitmap_is_exactly_the_overlapping_cells() {
+    let n = 4u32;
+    let m = 1u64 << n;
+    let s = 1.0 / m as f64;
+    let want = |lo: [f64; 3], hi: [f64; 3], periodic: [bool; 3]| -> BTreeSet<u32> {
+        let overlaps = |ax: usize, i: u64| {
+            let shifts: &[f64] = if periodic[ax] {
+                &[-1.0, 0.0, 1.0]
+            } else {
+                &[0.0]
+            };
+            let (a, b) = (i as f64 * s, (i + 1) as f64 * s);
+            shifts.iter().any(|k| a < hi[ax] + k && b > lo[ax] + k)
+        };
+        let mut out = BTreeSet::new();
+        for i in 0..m {
+            for j in 0..m {
+                for k in 0..m {
+                    if overlaps(0, i) && overlaps(1, j) && overlaps(2, k) {
+                        out.insert(morton(i, j, k) as u32);
+                    }
+                }
+            }
+        }
+        out
+    };
+    let mut boxes: Vec<([f64; 3], [f64; 3])> = vec![
+        ([-0.1, 0.4, 0.4], [0.05, 0.6, 0.6]), // across the low x face
+        ([0.9, -0.2, 0.3], [1.15, 0.1, 0.7]), // across an x-y edge
+        ([-0.05, -0.05, -0.05], [0.05, 0.05, 0.05]), // around a corner
+        ([1.1, 0.2, 0.2], [1.3, 0.4, 0.4]),   // entirely past the high face
+        ([-0.25, 0.0, 0.0], [0.0, 1.0, 1.0]), // ending exactly at the low face
+        ([0.25, 0.5, 0.0], [0.75, 1.0, 1.0]), // cell-aligned, inside
+        ([0.3, 0.2, 0.2], [1.3, 0.6, 0.6]),   // exactly one width on x
+        ([-0.4, 0.2, 0.2], [1.1, 0.6, 0.6]),  // wider than the domain on x
+    ];
+    let mut rng = Rng::new(191);
+    for _ in 0..60 {
+        let lo = [0, 1, 2].map(|_| rng.range(-0.5, 1.2));
+        let hi = lo.map(|v| v + rng.range(0.01, 0.8));
+        boxes.push((lo, hi));
+    }
+    for periodic in [PER, NONPER, [true, false, true], [false, true, false]] {
+        for &(lo, hi) in &boxes {
+            let got: BTreeSet<u32> = selector_bitmap(&pbox(lo, hi, periodic), n, BUDGET)
+                .iter()
+                .collect();
+            let want = want(lo, hi, periodic);
+            let missing: Vec<_> = want.difference(&got).collect();
+            let extra: Vec<_> = got.difference(&want).collect();
+            assert!(
+                missing.is_empty() && extra.is_empty(),
+                "{periodic:?} box {lo:?}..{hi:?}: {} missing (e.g. {:?}), {} extra (e.g. {:?})",
+                missing.len(),
+                missing.first(),
+                extra.len(),
+                extra.first()
+            );
+        }
+    }
 }

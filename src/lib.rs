@@ -169,7 +169,7 @@ impl PyIndex {
         let ix = self.building()?;
         let pos = pos.to_points()?;
         let h: Option<Vec<f64>> = hsml.map(|h| h.to_f64()).transpose()?;
-        py.allow_threads(|| ix.add(chunk, ptype, &pos, h.as_deref()))?;
+        py.detach(|| ix.add(chunk, ptype, &pos, h.as_deref()))?;
         Ok(())
     }
 
@@ -178,7 +178,7 @@ impl PyIndex {
     /// caps how finely the box is resolved (in octree nodes); `ptypes`
     /// restricts the result to those particle types.
     /// Returns a `Selection` (`.primary`, `.kernel`: dict ptype -> chunk ids).
-    #[pyo3(signature = (left, right, budget=65536, ptypes=None))]
+    #[pyo3(signature = (left, right, budget=4096, ptypes=None))]
     fn select_box(
         &self,
         py: Python<'_>,
@@ -188,8 +188,7 @@ impl PyIndex {
         ptypes: Option<Vec<String>>,
     ) -> PyResult<Selection> {
         let ix = self.ready()?;
-        let (primary, kernel) =
-            py.allow_threads(|| ix.select_box(left, right, budget, ptypes.as_deref()));
+        let (primary, kernel) = py.detach(|| ix.select_box(left, right, budget, ptypes.as_deref()));
         Ok(Selection { primary, kernel })
     }
 
@@ -207,7 +206,7 @@ impl PyIndex {
     /// clipped to the domain.
     ///
     /// Returns a `Selection` (`.primary`, `.kernel`: dict ptype -> chunk ids).
-    #[pyo3(signature = (center, radius, budget=65536, ptypes=None))]
+    #[pyo3(signature = (center, radius, budget=4096, ptypes=None))]
     fn select_sphere(
         &self,
         py: Python<'_>,
@@ -218,7 +217,7 @@ impl PyIndex {
     ) -> PyResult<Selection> {
         let ix = self.ready()?;
         let (primary, kernel) =
-            py.allow_threads(|| ix.select_sphere(center, radius, budget, ptypes.as_deref()));
+            py.detach(|| ix.select_sphere(center, radius, budget, ptypes.as_deref()));
         Ok(Selection { primary, kernel })
     }
 
@@ -261,16 +260,18 @@ impl PyIndex {
             return Err(PyValueError::new_err("ranges must be (n, 2)"));
         }
         let iv: Vec<(u64, u64)> = keys.outer_iter().map(|r| (r[0], r[1])).collect();
-        let (primary, kernel) = py.allow_threads(|| ix.select_ranges(&iv, ptypes.as_deref()))?;
+        let (primary, kernel) = py.detach(|| ix.select_ranges(&iv, ptypes.as_deref()))?;
         Ok(Selection { primary, kernel })
     }
 
     /// Serialize a building (unfinalized, uncoarsened) index, for `merge`
-    /// across processes. Layout: magic, header, record count, then per record
-    /// chunk u32, ptype (u8 length + UTF-8), kind u8, length u64, Roaring bytes.
+    /// across processes. Layout: 8-byte file header ("YTSI", format version
+    /// u16, kind 1 = partial, 0), parameters (orders, edges, periodic flags),
+    /// record count, then per record chunk u32, ptype (u8 length + UTF-8),
+    /// kind u8, length u64, Roaring bytes.
     fn to_partial_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let ix = self.builder()?;
-        let buf = py.allow_threads(|| ix.to_partial_bytes());
+        let buf = py.detach(|| ix.to_partial_bytes());
         Ok(PyBytes::new(py, &buf))
     }
 
@@ -285,11 +286,13 @@ impl PyIndex {
 
     /// Serialize a finalized index. `dataset_hash` and the chunk count are
     /// stored so `from_bytes` can reject an index for a different dataset.
-    /// Layout: magic, hash (u64 length + UTF-8), nchunks u32, header, record
-    /// count, then records as in `to_partial_bytes`.
+    /// Layout: 8-byte file header (kind 0 = final), hash (u64 length +
+    /// UTF-8), nchunks u32, then parameters, record count and records as in
+    /// `to_partial_bytes`. Bytes from another format version, or the other
+    /// kind, are rejected (`from_bytes` returns `None`).
     fn to_bytes<'py>(&self, py: Python<'py>, dataset_hash: &str) -> PyResult<Bound<'py, PyBytes>> {
         let ix = self.ready()?;
-        let buf = py.allow_threads(|| ix.to_bytes(dataset_hash));
+        let buf = py.detach(|| ix.to_bytes(dataset_hash));
         Ok(PyBytes::new(py, &buf))
     }
     /// Load bytes from `to_bytes`. Returns `None` if the hash or chunk count
@@ -329,7 +332,7 @@ impl PyIndex {
     fn finalize(&mut self, py: Python<'_>, coarsen_level: Option<u32>) -> PyResult<()> {
         match std::mem::replace(&mut self.state, State::Empty) {
             State::Building(ix) => {
-                self.state = State::Ready(py.allow_threads(|| ix.finalize(coarsen_level)));
+                self.state = State::Ready(py.detach(|| ix.finalize(coarsen_level)));
                 Ok(())
             }
             other => {
@@ -344,14 +347,14 @@ impl PyIndex {
     fn merge(&mut self, py: Python<'_>, other: &PyIndex) -> PyResult<()> {
         let ix = self.building()?;
         let other_ix = other.builder()?;
-        py.allow_threads(|| ix.merge(other_ix))?;
+        py.detach(|| ix.merge(other_ix))?;
         Ok(())
     }
 }
 
 /// Morton keys at order n for normalized positions (testing helper).
 #[pyfunction]
-fn morton_keys(pos: PyReadonlyArray2<f64>, n: u32) -> Vec<u64> {
+fn _morton_keys(pos: PyReadonlyArray2<f64>, n: u32) -> Vec<u64> {
     pos.as_array()
         .outer_iter()
         .map(|r| morton(cell(r[0], n), cell(r[1], n), cell(r[2], n)))
@@ -417,7 +420,7 @@ impl Selection {
 fn yt_spatial_index(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyIndex>()?;
     m.add_class::<Selection>()?;
-    m.add_function(wrap_pyfunction!(morton_keys, m)?)?;
+    m.add_function(wrap_pyfunction!(_morton_keys, m)?)?;
     Ok(())
 }
 

@@ -13,6 +13,14 @@ pub(crate) enum Error {
         received: [u8; 8],
         expected: [u8; 8],
     },
+    BadVersion {
+        found: u16,
+        supported: u16,
+    },
+    WrongFileKind {
+        found: u8,
+        expected: u8,
+    },
     Mismatch {
         field: &'static str,
         expected: String,
@@ -62,6 +70,16 @@ impl std::fmt::Display for Error {
                 "bad magic: received {:?}, expected {:?}",
                 String::from_utf8_lossy(&received[..]),
                 String::from_utf8_lossy(&expected[..])
+            ),
+            Self::BadVersion { found, supported } => write!(
+                f,
+                "unsupported format version {found} (this build reads version {supported})"
+            ),
+            Self::WrongFileKind { found, expected } => write!(
+                f,
+                "expected a {} index, got a {} one",
+                crate::format::FileKind::name(*expected),
+                crate::format::FileKind::name(*found)
             ),
             Self::BadFlags(flg) => write!(f, "bad flags {:#x}", flg),
             Self::BadKind(k) => write!(f, "bad kind {}", k),

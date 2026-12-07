@@ -1,5 +1,8 @@
 use crate::error::Error;
-use crate::format::{take, take_f64_le, take_str_u64, take_str_u8, take_u32_le, take_u64_le};
+use crate::format::{
+    check_header, header, take, take_f64_le, take_str_u64, take_str_u8, take_u32_le, take_u64_le,
+    FileKind, FORMAT_VERSION,
+};
 
 #[test]
 fn take_splits_and_advances() {
@@ -139,4 +142,86 @@ fn take_str_u64_truncated_and_bad_utf8() {
         take_str_u64(&mut &[1, 0, 0, 0, 0, 0, 0, 0, 0xFF][..]),
         Err(Error::BadName(_))
     ));
+}
+
+// ---------------------------------------------------------------- header
+
+/// The literal bytes, so a change to the tag, the version or the kind codes
+/// can't slip through by changing `header` and the tests together.
+#[test]
+fn header_is_tag_version_kind() {
+    assert_eq!(FORMAT_VERSION, 1);
+    assert_eq!(&header(FileKind::Final), b"YTSI\x01\x00\x00\x00");
+    assert_eq!(&header(FileKind::Partial), b"YTSI\x01\x00\x01\x00");
+}
+
+#[test]
+fn check_header_returns_the_rest() {
+    let mut b = header(FileKind::Final).to_vec();
+    b.extend_from_slice(b"rest");
+    assert_eq!(check_header(&b, FileKind::Final).unwrap(), b"rest");
+    assert_eq!(
+        check_header(&header(FileKind::Partial), FileKind::Partial).unwrap(),
+        b""
+    );
+}
+
+#[test]
+fn check_header_errors_and_messages() {
+    let mut v2 = header(FileKind::Final);
+    v2[4] = 2;
+    let e = check_header(&v2, FileKind::Final).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            Error::BadVersion {
+                found: 2,
+                supported: 1
+            }
+        ),
+        "{e}"
+    );
+    assert_eq!(
+        e.to_string(),
+        "unsupported format version 2 (this build reads version 1)"
+    );
+
+    let e = check_header(&header(FileKind::Partial), FileKind::Final).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            Error::WrongFileKind {
+                found: 1,
+                expected: 0
+            }
+        ),
+        "{e}"
+    );
+    assert_eq!(e.to_string(), "expected a final index, got a partial one");
+
+    // version is checked before kind: a future partial file is BadVersion
+    let mut p2 = header(FileKind::Partial);
+    p2[4] = 2;
+    assert!(matches!(
+        check_header(&p2, FileKind::Final).unwrap_err(),
+        Error::BadVersion { .. }
+    ));
+
+    for bad in [
+        &b""[..],
+        b"YTSI",
+        b"YTSI\x01\x00\x00",
+        b"XTSI\x01\x00\x00\x00",
+        b"YTSI\x01\x00\x00\x07",
+    ] {
+        match check_header(bad, FileKind::Final).unwrap_err() {
+            Error::BadMagic { received, expected } => {
+                let n = bad.len().min(8);
+                assert_eq!(&received[..n], &bad[..n], "{bad:?}");
+                assert!(received[n..].iter().all(|&x| x == 0), "{bad:?}");
+                assert_eq!(expected, header(FileKind::Final));
+            }
+            e => panic!("{bad:?}: expected BadMagic, got {e}"),
+        }
+    }
 }

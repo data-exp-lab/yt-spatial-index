@@ -60,6 +60,23 @@ impl Domain {
     fn dist(&self, a: [f64; 3], b: [f64; 3]) -> f64 {
         self.delta(a, b).iter().map(|d| d * d).sum::<f64>().sqrt()
     }
+    /// p is in the box [lo, hi) on every axis, trying the images at -1, 0
+    /// and +1 widths on periodic axes (so boxes may extend up to one width
+    /// past the domain there; on other axes they are simply clipped).
+    fn in_box(&self, p: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> bool {
+        let w = self.width();
+        (0..3).all(|ax| {
+            let shifts: &[f64] = if self.periodic[ax] {
+                &[-1.0, 0.0, 1.0]
+            } else {
+                &[0.0]
+            };
+            shifts.iter().any(|k| {
+                let q = p[ax] + k * w[ax];
+                q >= lo[ax] && q < hi[ax]
+            })
+        })
+    }
     /// Distance from p to the box [lo, hi] (0 inside), with periodic images.
     fn gap(&self, p: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> f64 {
         let w = self.width();
@@ -176,9 +193,11 @@ fn truth_sphere(chs: &[Chunk], d: Domain, c: [f64; 3], r: f64) -> Truth {
     t
 }
 
-/// Boxes don't wrap (a box is clipped to the domain); kernels do.
+/// Boxes wrap on periodic axes and are clipped on the others (TODO item
+/// 12); kernels wrap too. For boxes inside the domain the images change
+/// nothing.
 fn truth_box(chs: &[Chunk], d: Domain, lo: [f64; 3], hi: [f64; 3]) -> Truth {
-    let inside = |p: &[f64; 3]| (0..3).all(|ax| p[ax] >= lo[ax] && p[ax] < hi[ax]);
+    let inside = |p: &[f64; 3]| d.in_box(*p, lo, hi);
     let mut t = Truth::new();
     for (i, ch) in chs.iter().enumerate() {
         let i = i as u32;
@@ -526,5 +545,192 @@ fn periodic_sphere_outside_by_up_to_width_minus_radius_equals_its_image() {
                 "c={out:?} r={r}"
             );
         }
+    }
+}
+
+// ------------------------------------------------------------------ periodic boxes (TODO item 12)
+//
+// A box extending past a periodic face wraps to the other side, as spheres
+// do; past a non-periodic face it is clipped. Boxes may extend up to one
+// width past the domain on periodic axes.
+
+/// Every chunk a selection names, by (kernel?, ptype).
+fn sets(sel: &(Hits, Hits)) -> BTreeMap<(bool, String), BTreeSet<u32>> {
+    let mut out = BTreeMap::new();
+    for (kernel, h) in [(false, &sel.0), (true, &sel.1)] {
+        for (t, v) in h {
+            out.insert((kernel, t.clone()), v.iter().copied().collect());
+        }
+    }
+    out
+}
+
+fn union(a: &(Hits, Hits), b: &(Hits, Hits)) -> BTreeMap<(bool, String), BTreeSet<u32>> {
+    let mut out = sets(a);
+    for (k, v) in sets(b) {
+        out.entry(k).or_default().extend(v);
+    }
+    out
+}
+
+fn boxes_across_periodic_faces_never_miss(d: Domain, seed: u64) {
+    let mut rng = Rng::new(seed);
+    let chs = chunks(&mut rng, d, 10, 300);
+    let w = d.width();
+    for (params, coarsen) in CONFIGS {
+        let ix = build(&chs, d, params, coarsen);
+        for q in 0..30 {
+            let half = [0, 1, 2].map(|ax| w[ax] * [0.01, 0.05, 0.2, 0.45][q % 4]);
+            // centre on a face, an edge or a corner, or a chunk particle
+            // pushed past a face, or just outside the domain
+            let mut c = d.point(&mut rng);
+            match q % 5 {
+                0 => c[0] = d.left[0],
+                1 => {
+                    c[0] = d.right[0];
+                    c[2] = d.left[2];
+                }
+                2 => c = d.left,
+                3 => {
+                    c = chs[q % chs.len()].gas[q];
+                    c[0] += 0.5 * w[0];
+                }
+                _ => c[2] = d.right[2] + 0.5 * half[2],
+            }
+            let lo = [0, 1, 2].map(|ax| c[ax] - half[ax]);
+            let hi = [0, 1, 2].map(|ax| c[ax] + half[ax]);
+            let what = format!("{params:?} coarsen={coarsen:?} lo={lo:?} hi={hi:?}");
+            check(
+                &ix.select_box(lo, hi, BUDGET, None),
+                &truth_box(&chs, d, lo, hi),
+                &what,
+            );
+        }
+    }
+}
+
+#[test]
+fn boxes_across_periodic_faces_never_miss_unit_cube() {
+    boxes_across_periodic_faces_never_miss(CUBE, 180);
+}
+
+/// x and z periodic, y not: the same boxes wrap on x and z, clip on y.
+#[test]
+fn boxes_across_periodic_faces_never_miss_mixed_periodicity() {
+    boxes_across_periodic_faces_never_miss(SLAB, 181);
+}
+
+/// A box straddling a periodic face selects exactly what its two in-domain
+/// halves do together. Order 6 with a large budget, so every descent reaches
+/// the finest level and the comparison is exact.
+#[test]
+fn box_across_a_periodic_face_equals_its_two_halves() {
+    let d = SLAB;
+    let w = d.width();
+    let mut rng = Rng::new(182);
+    let chs = chunks(&mut rng, d, 10, 300);
+    let ix = build(&chs, d, (6, 6, 1), None);
+    for &ax in &[0usize, 2] {
+        for _ in 0..10 {
+            let mut lo = d.point(&mut rng);
+            let mut hi = [0, 1, 2].map(|a| (lo[a] + rng.range(0.02, 0.3) * w[a]).min(d.right[a]));
+            // move the box so it straddles the high face on `ax`
+            let len = rng.range(0.02, 0.3) * w[ax];
+            let inside = rng.range(0.1, 0.9) * len;
+            lo[ax] = d.right[ax] - inside;
+            hi[ax] = lo[ax] + len;
+            let mut a_hi = hi;
+            a_hi[ax] = d.right[ax];
+            let mut b_lo = lo;
+            let mut b_hi = hi;
+            b_lo[ax] = d.left[ax];
+            b_hi[ax] = hi[ax] - w[ax];
+            let whole = ix.select_box(lo, hi, BUDGET, None);
+            let parts = union(
+                &ix.select_box(lo, a_hi, BUDGET, None),
+                &ix.select_box(b_lo, b_hi, BUDGET, None),
+            );
+            assert_eq!(sets(&whole), parts, "axis {ax}: lo={lo:?} hi={hi:?}");
+        }
+    }
+}
+
+/// Shifting a box by a whole width on periodic axes changes nothing.
+#[test]
+fn periodic_box_shifted_by_a_width_equals_the_original() {
+    let d = SLAB; // x and z periodic
+    let w = d.width();
+    let mut rng = Rng::new(183);
+    let chs = chunks(&mut rng, d, 8, 200);
+    for (params, coarsen) in [((8, 8, 2), None), ((8, 8, 2), Some(3))] {
+        let ix = build(&chs, d, params, coarsen);
+        for _ in 0..20 {
+            let a = d.point(&mut rng);
+            let lo = a;
+            let hi = [0, 1, 2].map(|ax| (a[ax] + rng.range(0.01, 0.3) * w[ax]).min(d.right[ax]));
+            let want = sets(&ix.select_box(lo, hi, BUDGET, None));
+            for (sx, sz) in [(1.0, 0.0), (0.0, -1.0), (-1.0, 1.0)] {
+                let s = [sx * w[0], 0.0, sz * w[2]];
+                let lo2 = [0, 1, 2].map(|ax| lo[ax] + s[ax]);
+                let hi2 = [0, 1, 2].map(|ax| hi[ax] + s[ax]);
+                assert_eq!(
+                    sets(&ix.select_box(lo2, hi2, BUDGET, None)),
+                    want,
+                    "{params:?} {coarsen:?} shift ({sx}, {sz}) lo={lo:?} hi={hi:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A box at least one width wide on a periodic axis covers that whole axis.
+/// Full extent on y and z, and x starting well inside the domain, so a box
+/// that was clipped instead of wrapped would lose [left, lo) on x.
+#[test]
+fn box_wider_than_a_periodic_axis_covers_it() {
+    let d = SLAB;
+    let w = d.width();
+    let mut rng = Rng::new(184);
+    let chs = chunks(&mut rng, d, 8, 200);
+    let ix = build(&chs, d, (8, 8, 2), Some(3));
+    let everything = sets(&ix.select_box(d.left, d.right, BUDGET, None));
+    for _ in 0..10 {
+        for extra in [0.0, 0.3] {
+            let (mut lo, mut hi) = (d.left, d.right);
+            lo[0] = d.left[0] + rng.range(0.2, 0.6) * w[0];
+            hi[0] = lo[0] + (1.0 + extra) * w[0];
+            let sel = ix.select_box(lo, hi, BUDGET, None);
+            check(
+                &sel,
+                &truth_box(&chs, d, lo, hi),
+                &format!("lo={lo:?} hi={hi:?}"),
+            );
+            assert_eq!(sets(&sel), everything, "lo={lo:?} hi={hi:?}");
+        }
+    }
+}
+
+/// On a non-periodic axis (y here) a box past the face is just clipped:
+/// the same selection as the box cut at the face, and nothing wraps.
+#[test]
+fn box_past_a_nonperiodic_face_is_clipped() {
+    let d = SLAB;
+    let w = d.width();
+    let mut rng = Rng::new(185);
+    let chs = chunks(&mut rng, d, 8, 200);
+    let ix = build(&chs, d, (8, 8, 2), None);
+    for _ in 0..10 {
+        let lo0 = d.point(&mut rng);
+        let mut lo = lo0;
+        let mut hi = [0, 1, 2].map(|ax| (lo0[ax] + 0.1 * w[ax]).min(d.right[ax]));
+        lo[1] = d.right[1] - 0.05 * w[1];
+        hi[1] = d.right[1] + 0.2 * w[1];
+        let mut cut = hi;
+        cut[1] = d.right[1];
+        assert_eq!(
+            sets(&ix.select_box(lo, hi, BUDGET, None)),
+            sets(&ix.select_box(lo, cut, BUDGET, None)),
+            "lo={lo:?} hi={hi:?}"
+        );
     }
 }
