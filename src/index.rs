@@ -1,6 +1,6 @@
 use crate::coarsen::coarsen_units;
 use crate::error::Error;
-use crate::format::{take, take_f64_le, take_str_u8, take_str_usize, take_u32_le, take_u64_le};
+use crate::format::{take, take_f64_le, take_str_u64, take_str_u8, take_u32_le, take_u64_le};
 use crate::kernel::kernel_bitmap;
 use crate::morton::{cell, morton};
 use crate::select::{selector_bitmap, Sel};
@@ -395,7 +395,7 @@ impl Index<Ready> {
     pub fn to_bytes(&self, dataset_hash: &str) -> Vec<u8> {
         let mut buf: Vec<u8> = Vec::new();
         buf.extend_from_slice(MAGICI);
-        buf.extend_from_slice(dataset_hash.len().to_le_bytes().as_ref());
+        buf.extend_from_slice((dataset_hash.len() as u64).to_le_bytes().as_ref());
         buf.extend_from_slice(dataset_hash.as_bytes());
         buf.extend_from_slice(&(self.nchunks() as u32).to_le_bytes());
         // This is where we put the hash and nchunks
@@ -405,7 +405,7 @@ impl Index<Ready> {
 
     pub fn from_bytes(data: &[u8], dataset_hash: &str, nchunks: usize) -> Result<Self, Error> {
         let mut rest = check_magic(data, MAGICI)?;
-        let idataset_hash = take_str_usize(&mut rest)?;
+        let idataset_hash = take_str_u64(&mut rest)?;
         if dataset_hash != idataset_hash {
             return Err(Error::StaleIndex {
                 hash: idataset_hash.to_string(),

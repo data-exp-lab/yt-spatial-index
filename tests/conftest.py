@@ -93,3 +93,14 @@ def new_index(ysi, ds=None, periodic=True, **kw):
 
 def as_set(a):
     return set(int(x) for x in np.asarray(a).ravel())
+
+
+def contains(sorted_keys, x):
+    """Boolean array: which of `x` are in `sorted_keys` (sorted, unique, as
+    `keys()` returns). Binary search, so a huge `sorted_keys` is never
+    re-sorted, unlike np.isin."""
+    sorted_keys, x = np.asarray(sorted_keys), np.asarray(x)
+    if len(sorted_keys) == 0:
+        return np.zeros(len(x), dtype=bool)
+    i = np.searchsorted(sorted_keys, x)
+    return (i < len(sorted_keys)) & (sorted_keys[np.minimum(i, len(sorted_keys) - 1)] == x)

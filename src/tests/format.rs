@@ -1,5 +1,5 @@
 use crate::error::Error;
-use crate::format::{take, take_f64_le, take_str_u8, take_str_usize, take_u32_le, take_u64_le};
+use crate::format::{take, take_f64_le, take_str_u64, take_str_u8, take_u32_le, take_u64_le};
 
 #[test]
 fn take_splits_and_advances() {
@@ -100,35 +100,43 @@ fn take_str_rejects_invalid_utf8() {
     ));
 }
 
+/// The dataset hash's length is 8 bytes, little-endian, on every platform.
 #[test]
-fn take_str_usize_reads_a_four_byte_length() {
-    let mut data = 3u32.to_le_bytes().to_vec();
+fn take_str_u64_reads_an_eight_byte_length() {
+    let mut data = 3u64.to_le_bytes().to_vec();
     data.extend_from_slice(b"abcrest");
     let mut rest = &data[..];
-    assert_eq!(take_str_usize(&mut rest).unwrap(), "abc");
+    assert_eq!(take_str_u64(&mut rest).unwrap(), "abc");
     assert_eq!(rest, b"rest");
 }
 
 #[test]
-fn take_str_usize_holds_more_than_255_bytes() {
+fn take_str_u64_holds_more_than_255_bytes() {
     let long = "h".repeat(1000);
-    let mut data = (long.len() as u32).to_le_bytes().to_vec();
+    let mut data = (long.len() as u64).to_le_bytes().to_vec();
     data.extend_from_slice(long.as_bytes());
-    assert_eq!(take_str_usize(&mut &data[..]).unwrap(), long);
+    assert_eq!(take_str_u64(&mut &data[..]).unwrap(), long);
 }
 
 #[test]
-fn take_str_usize_truncated_and_bad_utf8() {
+fn take_str_u64_truncated_and_bad_utf8() {
+    // length field itself cut short
     assert!(matches!(
-        take_str_usize(&mut &[1, 0, 0][..]),
+        take_str_u64(&mut &[1, 0, 0, 0][..]),
+        Err(Error::Truncated)
+    ));
+    // fewer bytes than the length says
+    assert!(matches!(
+        take_str_u64(&mut &[5, 0, 0, 0, 0, 0, 0, 0, b'a'][..]),
+        Err(Error::Truncated)
+    ));
+    // a huge length from a corrupt file is Truncated, not an allocation
+    assert!(matches!(
+        take_str_u64(&mut &[0xFF; 9][..]),
         Err(Error::Truncated)
     ));
     assert!(matches!(
-        take_str_usize(&mut &[5, 0, 0, 0, b'a'][..]),
-        Err(Error::Truncated)
-    ));
-    assert!(matches!(
-        take_str_usize(&mut &[1, 0, 0, 0, 0xFF][..]),
+        take_str_u64(&mut &[1, 0, 0, 0, 0, 0, 0, 0, 0xFF][..]),
         Err(Error::BadName(_))
     ));
 }

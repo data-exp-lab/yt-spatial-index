@@ -7,7 +7,7 @@ takes normalized positions, integer ptypes and returns raw dicts. Run with
 import numpy as np
 import pytest
 
-from conftest import LEFT, RIGHT, Dataset, as_set, new_index
+from conftest import LEFT, RIGHT, Dataset, as_set, contains, new_index
 
 ORDER_KEYS = 2 ** 30  # Morton keys at order 10
 
@@ -271,8 +271,7 @@ def test_coarsening_shrinks_and_stays_conservative(ysi, ds):
     b = ds.build(new_index(ysi, ds)); b.finalize(coarsen_level=6)
     assert len(b.to_bytes("h")) < len(a.to_bytes("h"))
     for c in ds.chunks:  # every original key is still covered
-        ka, kb = np.asarray(a.keys(c, "dm")), np.asarray(b.keys(c, "dm"))
-        assert np.isin(ka, kb).all()
+        assert contains(b.keys(c, "dm"), a.keys(c, "dm")).all()
 
 
 def test_coarsening_keeps_chunks_of_a_type_disjoint_where_they_were(ysi):
@@ -281,11 +280,14 @@ def test_coarsening_keeps_chunks_of_a_type_disjoint_where_they_were(ysi):
     sep = Dataset(nchunks=6, spread=2.0, seed=5)
     a = sep.build(new_index(ysi, sep)); a.finalize(coarsen_level=None)
     b = sep.build(new_index(ysi, sep)); b.finalize(coarsen_level=6)
+    fine = {c: a.keys(c, "dm") for c in sep.chunks}  # a few thousand keys each
     for c in sep.chunks:
-        added = np.setdiff1d(b.keys(c, "dm"), a.keys(c, "dm"))
+        coarse = b.keys(c, "dm")  # millions of keys: whole level-6 blocks
         for o in sep.chunks:
             if o != c:
-                assert not np.isin(a.keys(o, "dm"), added).any()
+                # a key of chunk o inside c's coarsened set must already have
+                # been one of c's own keys
+                assert not (contains(coarse, fine[o]) & ~contains(fine[c], fine[o])).any()
 
 
 # ---------------------------------------------------------------- merge (MPI builds)

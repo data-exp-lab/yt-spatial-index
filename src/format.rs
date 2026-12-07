@@ -29,7 +29,7 @@ pub(crate) fn take_str_u8<'a>(rest: &mut &'a [u8]) -> Result<&'a str, Error> {
         .map_err(|_| Error::BadName(String::from_utf8_lossy(bytes).into_owned()))
 }
 
-pub(crate) fn take_str_usize<'a>(rest: &mut &'a [u8]) -> Result<&'a str, Error> {
+pub(crate) fn take_str_u64<'a>(rest: &mut &'a [u8]) -> Result<&'a str, Error> {
     let n = take_u64_le(rest)? as usize;
     let bytes = take(rest, n)?;
     std::str::from_utf8(bytes)

@@ -6,8 +6,8 @@ use crate::morton::morton;
 const BUDGET: usize = 65536;
 /// The dataset hash every test in this file saves and loads with.
 const HASH: &str = "test-hash";
-/// Bytes before the shared body: magic, hash (u32 length + bytes), nchunks.
-const PRE: usize = 8 + 4 + HASH.len() + 4;
+/// Bytes before the shared body: magic, hash (u64 length + bytes), nchunks.
+const PRE: usize = 8 + 8 + HASH.len() + 4;
 /// Byte offsets in a final blob saved with `HASH`.
 const NCHUNKS_AT: usize = PRE - 4;
 const ORDER_AT: usize = PRE; // order, kernel_order, kernel_extra
