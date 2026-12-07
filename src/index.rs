@@ -355,6 +355,40 @@ impl Index<Building> {
         let rest = check_magic(data, MAGICP)?;
         Self::read_body(rest)
     }
+
+    pub fn merge(&mut self, other: &Builder) -> Result<(), Error> {
+        if self.data.order != other.data.order
+            || self.data.kernel_order != other.data.kernel_order
+            || self.data.kernel_extra != other.data.kernel_extra
+            || self.data.left_edge != other.data.left_edge
+            || self.data.right_edge != other.data.right_edge
+            || self.data.periodic != other.data.periodic
+        {
+            return Err(Error::ParameterMismatch {
+                order_expected: self.data.order,
+                order_got: other.data.order,
+                kernel_expected: self.data.kernel_order,
+                kernel_got: other.data.kernel_order,
+                extra_expected: self.data.kernel_extra,
+                extra_got: other.data.kernel_extra,
+                left_expected: self.data.left_edge,
+                right_expected: self.data.right_edge,
+                left_got: other.data.left_edge,
+                right_got: other.data.right_edge,
+                periodic_expected: self.data.periodic,
+                periodic_got: other.data.periodic,
+            });
+        }
+        for (u, b) in &other.data.prim {
+            let old = self.data.prim.entry(u.clone()).or_default();
+            *old |= b;
+        }
+        for (u, b) in &other.data.kernel {
+            let old = self.data.kernel.entry(u.clone()).or_default();
+            *old |= b;
+        }
+        Ok(())
+    }
 }
 
 impl Index<Ready> {

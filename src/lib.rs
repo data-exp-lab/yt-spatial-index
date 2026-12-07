@@ -312,6 +312,14 @@ impl PyIndex {
             }
         }
     }
+
+    #[pyo3(signature = (other))]
+    fn merge(&mut self, py: Python<'_>, other: &PyIndex) -> PyResult<()> {
+        let ix = self.building()?;
+        let other_ix = other.builder()?;
+        py.allow_threads(|| ix.merge(other_ix))?;
+        Ok(())
+    }
 }
 
 /// Morton keys at order n for normalized positions (testing helper).
