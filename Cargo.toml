@@ -19,8 +19,14 @@ numpy = "0.30"
 roaring = "0.12"
 rayon = "1.10"
 
-# Release builds (and wheels) carry no debuginfo. For profiling:
+# Release builds (and wheels) carry no debuginfo and are stripped. Debug
+# builds keep their symbols, which `maturin generate-stubs` needs.
+[profile.release]
+strip = true
+
+# For profiling:
 #   cargo build --profile profiling
 [profile.profiling]
 inherits = "release"
 debug = 1
+strip = false

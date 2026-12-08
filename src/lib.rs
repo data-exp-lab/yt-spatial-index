@@ -157,7 +157,12 @@ impl PyIndex {
     /// takes the union. pos: (n, 3) float32 or float64, code units, inside the
     /// domain. hsml: optional (n,) smoothing lengths in code units; when given,
     /// the unit also gets a kernel set (cells its kernels reach).
-    #[pyo3(signature = (chunk, ptype, pos, hsml=None))]
+    #[pyo3(signature = (
+        chunk,
+        ptype,
+        pos: "numpy.typing.NDArray[numpy.float32 | numpy.float64]",
+        hsml: "numpy.typing.NDArray[numpy.float32 | numpy.float64] | None" = None,
+    ))]
     fn add(
         &mut self,
         py: Python<'_>,
@@ -221,6 +226,7 @@ impl PyIndex {
         Ok(Selection { primary, kernel })
     }
 
+    #[pyo3(signature = () -> "dict[str, int]")]
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
         let stats = either!(&self.state, ix => ix.stats());
@@ -247,7 +253,7 @@ impl PyIndex {
     /// ranges: (n, 2) uint64, each row a half-open [lo, hi) with
     /// lo <= hi <= 8**order (ValueError otherwise). `ptypes` as for
     /// `select_box`. Returns a `Selection`.
-    #[pyo3(signature = (ranges, ptypes=None))]
+    #[pyo3(signature = (ranges: "numpy.typing.NDArray[numpy.uint64]", ptypes=None))]
     fn select_ranges(
         &self,
         py: Python<'_>,
@@ -316,7 +322,7 @@ impl PyIndex {
         either!(&self.state, ix => ix.ptypes())
     }
 
-    #[pyo3(signature = (chunk, ptype, kernel=false))]
+    #[pyo3(signature = (chunk, ptype, kernel=false) -> "numpy.typing.NDArray[numpy.uint32]")]
     fn keys<'py>(
         &self,
         py: Python<'py>,
@@ -354,6 +360,7 @@ impl PyIndex {
 
 /// Morton keys at order n for normalized positions (testing helper).
 #[pyfunction]
+#[pyo3(signature = (pos: "numpy.typing.NDArray[numpy.float64]", n))]
 fn _morton_keys(pos: PyReadonlyArray2<f64>, n: u32) -> Vec<u64> {
     pos.as_array()
         .outer_iter()
@@ -373,12 +380,12 @@ struct Selection {
     kernel: Hits,
 }
 
-fn to_dict<'py>(py: Python<'py>, h: &Hits) -> PyResult<Bound<'py, PyDict>> {
-    let d = PyDict::new(py);
-    for (t, v) in h {
-        d.set_item(t, PyArray1::from_slice(py, v))?;
-    }
-    Ok(d)
+// A typed map rather than a PyDict, so the generated stub says
+// dict[str, ...] (getters can't take a return annotation).
+fn to_dict<'py>(py: Python<'py>, h: &Hits) -> BTreeMap<String, Bound<'py, PyArray1<u32>>> {
+    h.iter()
+        .map(|(t, v)| (t.clone(), PyArray1::from_slice(py, v)))
+        .collect()
 }
 
 impl Selection {
@@ -398,15 +405,16 @@ impl Selection {
 #[pymethods]
 impl Selection {
     #[getter]
-    fn primary<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    fn primary<'py>(&self, py: Python<'py>) -> BTreeMap<String, Bound<'py, PyArray1<u32>>> {
         to_dict(py, &self.primary)
     }
 
     #[getter]
-    fn kernel<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    fn kernel<'py>(&self, py: Python<'py>) -> BTreeMap<String, Bound<'py, PyArray1<u32>>> {
         to_dict(py, &self.kernel)
     }
 
+    #[pyo3(signature = () -> "dict[int, frozenset[str]]")]
     fn chunk_types<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
         for (c, ts) in self.chunk_map() {
@@ -417,11 +425,9 @@ impl Selection {
 }
 
 #[pymodule]
-fn yt_spatial_index(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<PyIndex>()?;
-    m.add_class::<Selection>()?;
-    m.add_function(wrap_pyfunction!(_morton_keys, m)?)?;
-    Ok(())
+mod yt_spatial_index {
+    #[pymodule_export]
+    use super::{_morton_keys, PyIndex, Selection};
 }
 
 // We need to allow upconverting arrays

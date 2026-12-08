@@ -33,7 +33,14 @@ Issues = "https://github.com/data-exp-lab/yt-spatial-index/issues"
 test = ["pytest"]
 
 [tool.maturin]
-features = ["pyo3/extension-module"]
-strip = true
+features = ["pyo3/extension-module", "pyo3/experimental-inspect"]
+# Stripping is set in Cargo.toml ([profile.release]), not here: maturin's
+# strip also applies to the debug build `maturin generate-stubs` uses, and
+# removes the symbols it needs to find the introspection data.
 # planning notes stay out of the sdist
 exclude = [{ path = "TODO*.md", format = "sdist" }]
+
+[dependency-groups]
+dev = [
+    "maturin>=1.16.0",
+]
