@@ -11,6 +11,9 @@
 #   workflow file `release.yml`, environment `pypi`. If the repository moves,
 #   update the publisher on PyPI to the new owner/name.
 #
+# On a tag, after PyPI accepts the files, a GitHub release is created for
+# the tag with generated notes and the wheels and sdist attached.
+#
 # Run it by hand (workflow_dispatch) to build and test without publishing.
 
 name: Release
@@ -137,3 +140,25 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: Publish
         run: uv publish --trusted-publishing always 'wheels-*/*'
+
+  # Only after PyPI accepted the files, so a release on GitHub always means a
+  # release on PyPI. Notes are generated from the PRs merged since the last
+  # tag; edit them on GitHub afterwards if needed.
+  github-release:
+    name: GitHub release
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and upload the files
+    steps:
+      - uses: actions/download-artifact@v7
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME"
+          --repo "$GITHUB_REPOSITORY"
+          --title "$GITHUB_REF_NAME"
+          --generate-notes
+          --verify-tag
+          wheels-*/*
