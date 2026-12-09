@@ -99,7 +99,10 @@ impl Sel {
 /// Implicit-octree descent: inside nodes emit their key range; partial nodes
 /// recurse until level n or until the next frontier would exceed `budget`
 /// nodes, then are emitted whole (conservative).
-pub(crate) fn selector_bitmap(sel: &Sel, n: u32, budget: usize) -> RoaringBitmap {
+pub(crate) fn selector_bitmap<C>(classify: C, n: u32, budget: usize) -> RoaringBitmap
+where
+    C: Fn([f64; 3], [f64; 3]) -> (bool, bool) + Sync,
+{
     let mut iv: Vec<(u64, u64)> = Vec::new();
     let mut nodes: Vec<[u64; 3]> = vec![[0, 0, 0]];
     let mut l = 0u32;
@@ -109,7 +112,7 @@ pub(crate) fn selector_bitmap(sel: &Sel, n: u32, budget: usize) -> RoaringBitmap
             .par_iter()
             .map(|ijk| {
                 let lo = [ijk[0] as f64 * s, ijk[1] as f64 * s, ijk[2] as f64 * s];
-                sel.classify(lo, [lo[0] + s, lo[1] + s, lo[2] + s])
+                classify(lo, [lo[0] + s, lo[1] + s, lo[2] + s])
             })
             .collect();
         let npartial = cls.iter().filter(|(i, o)| !i && !o).count();

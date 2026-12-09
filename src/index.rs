@@ -7,6 +7,7 @@ use crate::format::{
 use crate::kernel::kernel_bitmap;
 use crate::morton::{cell, morton};
 use crate::select::{selector_bitmap, Sel};
+use crate::{BboxEdge, Ctx};
 use rayon::prelude::*;
 use roaring::RoaringBitmap;
 use std::collections::BTreeMap;
@@ -69,6 +70,11 @@ impl<S> Index<S> {
     }
     fn width(&self) -> [f64; 3] {
         std::array::from_fn(|i| self.data.right_edge[i] - self.data.left_edge[i])
+    }
+
+    fn p_from_unit(&self, p: [f64; 3]) -> [f64; 3] {
+        let w = self.width();
+        std::array::from_fn(|i| p[i] * w[i] + self.data.left_edge[i])
     }
 
     fn to_unit(&self, p: [f64; 3]) -> [f64; 3] {
@@ -401,7 +407,7 @@ impl Index<Ready> {
     }
 
     fn select(&self, sel: &Sel, budget: usize, ptypes: Option<&[String]>) -> (Hits, Hits) {
-        let q = selector_bitmap(sel, self.data.order, budget);
+        let q = selector_bitmap(|lo, hi| sel.classify(lo, hi), self.data.order, budget);
         self.query(&q, ptypes)
     }
 
@@ -468,9 +474,26 @@ impl Index<Ready> {
         budget: usize,
         ptypes: Option<&[String]>,
     ) -> (Hits, Hits) {
-        let lo = self.to_unit(left);
-        let hi = self.to_unit(right);
-        let sel = Sel::new_box(lo, hi, self.periodic());
+        let sel = Sel::new_box(self.to_unit(left), self.to_unit(right), self.periodic());
         self.select(&sel, budget, ptypes)
+    }
+
+    pub fn select_callback(
+        &self,
+        f: BboxEdge,
+        ctx: Ctx,
+        budget: usize,
+        ptypes: Option<&[String]>,
+    ) -> (Hits, Hits) {
+        let classify = |lo: [f64; 3], hi: [f64; 3]| {
+            let (a, b) = (self.p_from_unit(lo), self.p_from_unit(hi));
+            match unsafe { f(ctx.ptr(), a.as_ptr(), b.as_ptr()) } {
+                0 => (false, true),  // outside
+                1 => (true, false),  // inside
+                _ => (false, false), // partial
+            }
+        };
+        let q = selector_bitmap(classify, self.data.order, budget);
+        self.query(&q, ptypes)
     }
 }

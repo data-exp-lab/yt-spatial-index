@@ -26,7 +26,8 @@ use numpy::ndarray::ArrayView2;
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyFrozenSet};
+use pyo3::types::{PyBytes, PyCapsule, PyCapsuleMethods, PyDict, PyFrozenSet};
+use std::ffi::{c_int, c_void};
 
 mod coarsen;
 mod error;
@@ -40,6 +41,21 @@ enum State {
     Building(Builder),
     Ready(Finalized),
     Empty,
+}
+
+// This is a callback type so that we can pass a Cython selector capsule to this
+// code.  This is constructed in yt's selection_routines.pyx.
+pub(crate) type BboxEdge = unsafe extern "C" fn(*mut c_void, *const f64, *const f64) -> c_int;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Ctx(pub *mut c_void);
+unsafe impl Send for Ctx {}
+unsafe impl Sync for Ctx {}
+
+impl Ctx {
+    #[inline]
+    pub(crate) fn ptr(self) -> *mut c_void {
+        self.0
+    }
 }
 
 #[pyclass(name = "Index")]
@@ -176,6 +192,24 @@ impl PyIndex {
         let h: Option<Vec<f64>> = hsml.map(|h| h.to_f64()).transpose()?;
         py.detach(|| ix.add(chunk, ptype, &pos, h.as_deref()))?;
         Ok(())
+    }
+
+    #[pyo3(signature = (callback, selector, budget=4096, ptypes=None))]
+    fn select_callback(
+        &self,
+        py: Python<'_>,
+        callback: &Bound<'_, PyCapsule>,
+        selector: &Bound<'_, PyAny>,
+        budget: usize,
+        ptypes: Option<Vec<String>>,
+    ) -> PyResult<Selection> {
+        let ix = self.ready()?;
+        // this checks that the function is exactly what we expect it to be
+        let p = callback.pointer_checked(Some(c"yt.select_bbox_edge"))?;
+        let f: BboxEdge = unsafe { std::mem::transmute::<*mut c_void, BboxEdge>(p.as_ptr()) };
+        let ctx = Ctx(selector.as_ptr().cast::<c_void>());
+        let (primary, kernel) = py.detach(|| ix.select_callback(f, ctx, budget, ptypes.as_deref()));
+        Ok(Selection { primary, kernel })
     }
 
     /// Units that may have particles in the box [left, right] (code units).
