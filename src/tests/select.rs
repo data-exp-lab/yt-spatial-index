@@ -2,11 +2,18 @@ use std::collections::BTreeSet;
 
 use super::{in_domain, key, wrap, Rng};
 use crate::morton::morton;
+use roaring::RoaringBitmap;
+
 use crate::select::{selector_bitmap, Sel};
 
 const BUDGET: usize = 65536;
 const PER: [bool; 3] = [true; 3];
 const NONPER: [bool; 3] = [false; 3];
+
+/// `selector_bitmap` with a `Sel` as the classifier, as `Index::select` calls it.
+fn bitmap(sel: &Sel, n: u32, budget: usize) -> RoaringBitmap {
+    selector_bitmap(|lo, hi| sel.classify(lo, hi), n, budget)
+}
 
 // ------------------------------------------------------------------ classify
 
@@ -68,7 +75,7 @@ fn periodic_sphere_classify_sees_images() {
 
 #[test]
 fn whole_domain_box_is_every_key() {
-    let b = selector_bitmap(
+    let b = bitmap(
         &Sel::Box {
             lo: [0.0; 3],
             hi: [1.0; 3],
@@ -83,7 +90,7 @@ fn whole_domain_box_is_every_key() {
 #[test]
 fn aligned_octant_box_is_exact() {
     // [0, 0.5)^3 is the first octant: keys [0, 8^(n-1))
-    let b = selector_bitmap(
+    let b = bitmap(
         &Sel::Box {
             lo: [0.0; 3],
             hi: [0.5; 3],
@@ -103,7 +110,7 @@ fn aligned_cell_box_is_one_key() {
     let w = 1.0 / 32.0;
     let lo = [3.0 * w, 17.0 * w, 30.0 * w];
     let hi = lo.map(|v| v + w);
-    let b = selector_bitmap(
+    let b = bitmap(
         &Sel::Box {
             lo,
             hi,
@@ -127,7 +134,7 @@ fn box_covers_points_inside() {
             rng.range(0.0, 0.8),
         ];
         let hi = lo.map(|v| v + rng.range(0.001, 0.2));
-        let b = selector_bitmap(
+        let b = bitmap(
             &Sel::Box {
                 lo,
                 hi,
@@ -150,7 +157,7 @@ fn sphere_covers_points_inside_nonperiodic() {
     for _ in 0..30 {
         let c = rng.point();
         let r = rng.range(0.001, 0.3);
-        let b = selector_bitmap(
+        let b = bitmap(
             &Sel::Sphere {
                 c,
                 r: [r; 3],
@@ -175,7 +182,7 @@ fn sphere_covers_points_inside_periodic() {
     for _ in 0..30 {
         let c = rng.point();
         let r = rng.range(0.001, 0.3);
-        let b = selector_bitmap(
+        let b = bitmap(
             &Sel::Sphere {
                 c,
                 r: [r; 3],
@@ -193,7 +200,7 @@ fn sphere_covers_points_inside_periodic() {
 
 #[test]
 fn small_sphere_excludes_far_cells() {
-    let b = selector_bitmap(
+    let b = bitmap(
         &Sel::Sphere {
             c: [0.5; 3],
             r: [0.05; 3],
@@ -212,7 +219,7 @@ fn small_sphere_excludes_far_cells() {
 fn periodic_sphere_wraps_only_on_periodic_axes() {
     let c = [0.02, 0.02, 0.5];
     let sel = |periodic| {
-        selector_bitmap(
+        bitmap(
             &Sel::Sphere {
                 c,
                 r: [0.05; 3],
@@ -244,8 +251,8 @@ fn small_budget_is_a_superset() {
             r: [r; 3],
             periodic: PER,
         };
-        let exact = selector_bitmap(&sel, 8, BUDGET);
-        let rough = selector_bitmap(&sel, 8, 8);
+        let exact = bitmap(&sel, 8, BUDGET);
+        let rough = bitmap(&sel, 8, 8);
         assert!(exact.is_subset(&rough));
     }
 }
@@ -258,8 +265,8 @@ fn higher_order_is_no_coarser() {
         r: [0.1; 3],
         periodic: PER,
     };
-    let coarse = selector_bitmap(&sel, 5, BUDGET);
-    let fine = selector_bitmap(&sel, 8, BUDGET);
+    let coarse = bitmap(&sel, 5, BUDGET);
+    let fine = bitmap(&sel, 8, BUDGET);
     // compare volumes as fractions of the domain
     let vol = |len: u64, n: u32| len as f64 / (1u64 << (3 * n)) as f64;
     assert!(vol(fine.len(), 8) <= vol(coarse.len(), 5));
@@ -310,7 +317,7 @@ fn ellipsoid_covers_points_inside() {
                 rng.range(0.01, 0.3),
                 rng.range(0.01, 0.3),
             ];
-            let b = selector_bitmap(&Sel::Sphere { c, r, periodic }, n, BUDGET);
+            let b = bitmap(&Sel::Sphere { c, r, periodic }, n, BUDGET);
             for _ in 0..200 {
                 let u = rng.in_ball([0.0; 3], 1.0);
                 let q = [0, 1, 2].map(|ax| c[ax] + r[ax] * u[ax]);
@@ -330,7 +337,7 @@ fn ellipsoid_excludes_cells_outside_its_short_axis() {
         r: [0.4, 0.05, 0.05],
         periodic: NONPER,
     };
-    let b = selector_bitmap(&sel, 6, BUDGET);
+    let b = bitmap(&sel, 6, BUDGET);
     assert!(
         b.contains(key([0.85, 0.5, 0.5], 6)),
         "long axis reaches 0.9"
@@ -345,7 +352,7 @@ fn ellipsoid_excludes_cells_outside_its_short_axis() {
 fn ellipsoid_wraps_only_on_periodic_axes() {
     let c = [0.02, 0.02, 0.5];
     let r = [0.05, 0.1, 0.05];
-    let sel = |periodic| selector_bitmap(&Sel::Sphere { c, r, periodic }, 7, BUDGET);
+    let sel = |periodic| bitmap(&Sel::Sphere { c, r, periodic }, 7, BUDGET);
     let wrapped_x = key([0.99, 0.02, 0.5], 7);
     let wrapped_y = key([0.02, 0.95, 0.5], 7);
     let only_y = sel([false, true, true]);
@@ -399,7 +406,7 @@ fn periodic_box_classify_sees_images() {
 #[test]
 fn periodic_box_wraps_only_on_periodic_axes() {
     let sel = |periodic| {
-        selector_bitmap(
+        bitmap(
             &pbox([-0.03, -0.03, 0.45], [0.03, 0.03, 0.55], periodic),
             7,
             BUDGET,
@@ -433,7 +440,7 @@ fn periodic_box_covers_every_point_of_every_image() {
         for _ in 0..40 {
             let lo = [0, 1, 2].map(|_| rng.range(-0.4, 1.0));
             let hi = lo.map(|v| v + rng.range(0.005, 0.5));
-            let b = selector_bitmap(&pbox(lo, hi, periodic), n, BUDGET);
+            let b = bitmap(&pbox(lo, hi, periodic), n, BUDGET);
             for _ in 0..200 {
                 let p = [0, 1, 2].map(|ax| rng.range(lo[ax], hi[ax]));
                 let q = [0, 1, 2].map(|ax| {
@@ -505,9 +512,7 @@ fn periodic_box_bitmap_is_exactly_the_overlapping_cells() {
     }
     for periodic in [PER, NONPER, [true, false, true], [false, true, false]] {
         for &(lo, hi) in &boxes {
-            let got: BTreeSet<u32> = selector_bitmap(&pbox(lo, hi, periodic), n, BUDGET)
-                .iter()
-                .collect();
+            let got: BTreeSet<u32> = bitmap(&pbox(lo, hi, periodic), n, BUDGET).iter().collect();
             let want = want(lo, hi, periodic);
             let missing: Vec<_> = want.difference(&got).collect();
             let extra: Vec<_> = got.difference(&want).collect();
@@ -521,4 +526,105 @@ fn periodic_box_bitmap_is_exactly_the_overlapping_cells() {
             );
         }
     }
+}
+
+// ------------------------------------------------------------------ closures as classifiers
+//
+// `selector_bitmap` takes any `Fn(lo, hi) -> (inside, outside) + Sync`, not
+// just a `Sel`; `select_callback` relies on this.
+
+#[test]
+fn closure_half_space_is_exact() {
+    // x < 0.25 at order 4: exactly the cells with i < 4
+    let n = 4u32;
+    let b = selector_bitmap(
+        |lo: [f64; 3], hi: [f64; 3]| (hi[0] <= 0.25, lo[0] >= 0.25),
+        n,
+        BUDGET,
+    );
+    let mut want = RoaringBitmap::new();
+    for i in 0..4 {
+        for j in 0..16 {
+            for k in 0..16 {
+                want.insert(morton(i, j, k) as u32);
+            }
+        }
+    }
+    assert_eq!(b, want);
+}
+
+#[test]
+fn closure_all_inside_or_all_outside() {
+    let all = selector_bitmap(|_, _| (true, false), 5, BUDGET);
+    assert_eq!(all.len(), 1 << 15);
+    let none = selector_bitmap(|_, _| (false, true), 5, BUDGET);
+    assert!(none.is_empty());
+}
+
+#[test]
+fn closure_matches_sel() {
+    // a closure that just forwards to a Sel gives the same bitmap as `bitmap`
+    let mut rng = Rng::new(200);
+    for _ in 0..10 {
+        let sel = Sel::Sphere {
+            c: rng.point(),
+            r: [rng.range(0.01, 0.3); 3],
+            periodic: PER,
+        };
+        let f = |lo, hi| sel.classify(lo, hi);
+        assert_eq!(selector_bitmap(f, 7, BUDGET), bitmap(&sel, 7, BUDGET));
+    }
+}
+
+/// An always-partial classifier explores the most nodes the budget allows:
+/// no level's frontier exceeds `budget`, and what's left is emitted whole.
+#[test]
+fn budget_bounds_classifier_calls() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for budget in [8usize, 64, 100, 4096] {
+        let calls = AtomicUsize::new(0);
+        let b = selector_bitmap(
+            |_, _| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                (false, false)
+            },
+            8,
+            budget,
+        );
+        assert_eq!(b.len(), 1 << 24, "partial nodes are emitted whole");
+        let calls = calls.into_inner();
+        // 1 + 8 + ... + 8^L with 8^L <= budget
+        let mut want = 0;
+        let mut level = 1;
+        while level <= budget {
+            want += level;
+            level *= 8;
+        }
+        assert_eq!(calls, want, "budget {budget}");
+    }
+}
+
+/// The classifier sees node boxes in unit coordinates that tile [0, 1)^3.
+#[test]
+fn classifier_sees_unit_boxes() {
+    use std::sync::Mutex;
+    let seen = Mutex::new(Vec::new());
+    selector_bitmap(
+        |lo: [f64; 3], hi: [f64; 3]| {
+            seen.lock().unwrap().push((lo, hi));
+            (false, false)
+        },
+        2,
+        BUDGET,
+    );
+    let seen = seen.into_inner().unwrap();
+    assert_eq!(seen.len(), 1 + 8 + 64); // stops at level n = 2
+    for (lo, hi) in &seen {
+        let s = hi[0] - lo[0];
+        for ax in 0..3 {
+            assert!(lo[ax] >= 0.0 && hi[ax] <= 1.0);
+            assert_eq!(hi[ax] - lo[ax], s, "cubic nodes");
+        }
+    }
+    assert!(seen.contains(&([0.0; 3], [1.0; 3])), "the root");
 }

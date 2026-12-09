@@ -2,6 +2,9 @@ use super::{blob, key, Rng, MAGIC_FINAL, MAGIC_PARTIAL};
 use crate::error::Error;
 use crate::index::{Builder, Finalized};
 use crate::morton::morton;
+use crate::Ctx;
+use std::ffi::{c_int, c_void};
+use std::sync::Mutex;
 
 const BUDGET: usize = 65536;
 /// The dataset hash every test in this file saves and loads with.
@@ -611,6 +614,123 @@ fn stats_counts_units() {
     assert_eq!(s.units_kernel, 4, "only gas has hsml");
     assert!(s.card_primary > 0 && s.card_kernel > 0);
     assert!(s.containers_primary > 0 && s.containers_kernel > 0);
+}
+
+// ------------------------------------------------------------------ select_callback
+//
+// The callback stands in for yt's `select_bbox_edge`: it gets an opaque
+// context pointer and a node box in code units, and returns 0 (outside),
+// 1 (inside) or 2 (partial). Here the context points at a Rust value.
+
+/// An axis-aligned box in code units, classified like `Sel::Box`
+/// (non-periodic; touching a face is outside).
+struct CodeBox {
+    lo: [f64; 3],
+    hi: [f64; 3],
+}
+
+unsafe extern "C" fn box_cb(ctx: *mut c_void, lo: *const f64, hi: *const f64) -> c_int {
+    let b = unsafe { &*(ctx as *const CodeBox) };
+    let (lo, hi) = unsafe {
+        (
+            std::slice::from_raw_parts(lo, 3),
+            std::slice::from_raw_parts(hi, 3),
+        )
+    };
+    if (0..3).any(|ax| hi[ax] <= b.lo[ax] || lo[ax] >= b.hi[ax]) {
+        0
+    } else if (0..3).all(|ax| lo[ax] >= b.lo[ax] && hi[ax] <= b.hi[ax]) {
+        1
+    } else {
+        2
+    }
+}
+
+/// Records every node box it is asked about, and calls them all partial.
+unsafe extern "C" fn record_cb(ctx: *mut c_void, lo: *const f64, hi: *const f64) -> c_int {
+    let seen = unsafe { &*(ctx as *const Mutex<Vec<([f64; 3], [f64; 3])>>) };
+    let (lo, hi) = unsafe { (*(lo as *const [f64; 3]), *(hi as *const [f64; 3])) };
+    seen.lock().unwrap().push((lo, hi));
+    2
+}
+
+unsafe extern "C" fn outside_cb(_: *mut c_void, _: *const f64, _: *const f64) -> c_int {
+    0
+}
+
+unsafe extern "C" fn inside_cb(_: *mut c_void, _: *const f64, _: *const f64) -> c_int {
+    1
+}
+
+fn ctx_of<T>(x: &T) -> Ctx {
+    Ctx(x as *const T as *mut c_void)
+}
+
+/// On a non-cubic domain, so a mix-up between unit and code coordinates in
+/// `select_callback` shows.
+#[test]
+fn callback_box_matches_select_box() {
+    let ix = built_in(LEFT, RIGHT, [false; 3]).finalize(None);
+    let mut rng = Rng::new(40);
+    let mut boxes: Vec<([f64; 3], [f64; 3])> = CENTRES
+        .iter()
+        .map(|c| (c.map(|v| v - 0.03), c.map(|v| v + 0.07)))
+        .collect();
+    for _ in 0..40 {
+        let lo = [0, 1, 2].map(|_| rng.range(0.0, 0.8));
+        boxes.push((lo, lo.map(|v| v + rng.range(0.01, 0.2))));
+    }
+    let mut nonempty = 0;
+    for (lo, hi) in boxes {
+        let (lo, hi) = (to_code(lo, LEFT, RIGHT), to_code(hi, LEFT, RIGHT));
+        let b = CodeBox { lo, hi };
+        let got = ix.select_callback(box_cb, ctx_of(&b), BUDGET, None);
+        let want = ix.select_box(lo, hi, BUDGET, None);
+        assert_eq!(got, want, "box {lo:?}..{hi:?}");
+        nonempty += !want.0.is_empty() as usize;
+    }
+    assert!(nonempty >= CENTRES.len(), "the boxes hit something");
+}
+
+#[test]
+fn callback_sees_code_units() {
+    let ix = built_in(LEFT, RIGHT, [false; 3]).finalize(None);
+    let seen = Mutex::new(Vec::new());
+    ix.select_callback(record_cb, ctx_of(&seen), 64, None);
+    let seen = seen.into_inner().unwrap();
+    assert_eq!(seen.len(), 1 + 8 + 64, "levels 0..=2 with budget 64");
+    assert!(
+        seen.contains(&(LEFT, RIGHT)),
+        "the root is the whole domain"
+    );
+    for (lo, hi) in &seen {
+        for ax in 0..3 {
+            assert!(LEFT[ax] <= lo[ax] && lo[ax] < hi[ax] && hi[ax] <= RIGHT[ax]);
+        }
+    }
+}
+
+#[test]
+fn callback_all_outside_selects_nothing() {
+    let ix = ready([true; 3]);
+    let (prim, kern) = ix.select_callback(outside_cb, Ctx(std::ptr::null_mut()), BUDGET, None);
+    assert!(prim.is_empty() && kern.is_empty(), "{prim:?} {kern:?}");
+}
+
+#[test]
+fn callback_all_inside_selects_everything() {
+    let ix = ready([true; 3]);
+    let got = ix.select_callback(inside_cb, Ctx(std::ptr::null_mut()), BUDGET, None);
+    assert_eq!(got, ix.select_box([0.0; 3], [1.0; 3], BUDGET, None));
+}
+
+#[test]
+fn callback_respects_ptypes() {
+    let ix = ready([true; 3]);
+    let dm = names(&["dm"]);
+    let (prim, kern) = ix.select_callback(inside_cb, Ctx(std::ptr::null_mut()), BUDGET, Some(&dm));
+    assert_eq!(prim.keys().collect::<Vec<_>>(), ["dm"]);
+    assert!(kern.is_empty());
 }
 
 // ------------------------------------------------------------------ from_bytes
