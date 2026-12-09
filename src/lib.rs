@@ -194,6 +194,15 @@ impl PyIndex {
         Ok(())
     }
 
+    /// Units that may have particles in a region defined by a C callback.
+    /// `callback` is a PyCapsule named "yt.select_bbox_edge" holding
+    /// `int f(void *selector, const double *lo, const double *hi)`, which
+    /// classifies the box [lo, hi] (code units) as 0 outside, 1 inside or
+    /// 2 partial. `selector` is passed to `f` as its first argument (its
+    /// PyObject*) and must be the object type `f` expects. `f` is called
+    /// from several threads at once, without the GIL, so it must be
+    /// thread-safe. Conservative, like `select_box`; `budget` and `ptypes`
+    /// as for `select_box`. Returns a `Selection`.
     #[pyo3(signature = (callback, selector, budget=4096, ptypes=None))]
     fn select_callback(
         &self,

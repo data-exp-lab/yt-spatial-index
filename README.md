@@ -71,6 +71,14 @@ Querying, after `finalize`:
 - `select_box(left, right, budget=4096, ptypes=None)`
 - `select_ranges(ranges, ptypes=None)`, for an `(n, 2)` uint64 array of
   half-open Morton key ranges, so that callers can do their own geometry.
+- `select_callback(callback, selector, budget=4096, ptypes=None)`, for a
+  region defined by a C function: `callback` is a PyCapsule named
+  `"yt.select_bbox_edge"` holding
+  `int f(void *selector, const double *lo, const double *hi)`, which returns
+  0, 1 or 2 for a box [lo, hi] outside, inside or partly inside the region.
+  `selector` is handed to `f` as its first argument. `f` is called from
+  several threads at once without the GIL, so it must be thread-safe. This
+  is how yt passes any of its selectors in.
 
 Each returns a `Selection`. `primary` maps a particle type to the chunks
 that may have particles of that type in the region, and `kernel` to the
@@ -129,17 +137,25 @@ Releases are built and published by `.github/workflows/release.yml` when a
 
 ## Using it from yt
 
-Not yet done. The yt side needs:
+In progress. yt's selection routines export a capsule,
+`bbox_edge_capsule`, that wraps a selector's `select_bbox_edge`, so any yt
+selector can be passed to `select_callback`:
 
-- the index wired into `particle_geometry_handler.py` in place of
-  `ParticleBitmap`, with the cache file next to yt's existing one;
-- a small Cython function that walks the octree with a selector's
-  `select_bbox_edge` and passes the key ranges to `select_ranges`, so that
-  every selector type works (spheres and boxes can call the index directly);
-- the new cache extension added to the file detection in the Gadget, Gizmo
+```python
+from yt.geometry.selection_routines import bbox_edge_capsule
+
+sel = ix.select_callback(bbox_edge_capsule, dobj.selector)
+for chunk, ptypes in sel.chunk_types().items():
+    ...  # read only these particle types from this chunk
+```
+
+Still to do on the yt side:
+
+- caching the index (`to_bytes` / `from_bytes`) next to the dataset, and
+  adding the new cache extension to the file detection in the Gadget, Gizmo
   and OWLS frontends;
-- optionally, reading only the particle types each chunk is selected for
-  (`chunk_types()`), which can skip a good fraction of files.
+- merging the per-process indexes (`to_partial_bytes` / `merge`) when the
+  index is built in parallel.
 
 ## License
 
