@@ -333,7 +333,18 @@ impl Index<Building> {
         if let Some(l) = coarsen_level {
             self.coarsen(l);
         }
+        self.optimize_all();
         self.into_state()
+    }
+
+    fn optimize_all(&mut self) {
+        self.data
+            .prim
+            .par_iter_mut()
+            .chain(self.data.kernel.par_iter_mut())
+            .for_each(|(_, b)| {
+                b.optimize();
+            });
     }
 
     pub fn to_partial_bytes(&self) -> Vec<u8> {
@@ -368,6 +379,7 @@ impl Index<Building> {
             for (u, b) in right {
                 let old = left.entry(u.clone()).or_default();
                 *old |= b;
+                old.optimize();
             }
         }
         Ok(())

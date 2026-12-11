@@ -44,3 +44,8 @@ exclude = [{ path = "TODO*.md", format = "sdist" }]
 dev = [
     "maturin>=1.16.0",
 ]
+
+# The version is dynamic (from Cargo.toml), so tell uv to rebuild when the
+# Rust side changes; otherwise it keeps serving cached metadata.
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "**/*.rs" }]
