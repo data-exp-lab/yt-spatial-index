@@ -424,10 +424,18 @@ impl Index<Ready> {
     }
 
     fn query(&self, q: &RoaringBitmap, ptypes: Option<&[String]>) -> (Hits, Hits) {
+        let (Some(qlo), Some(qhi)) = (q.min(), q.max()) else {
+            return (Hits::new(), Hits::new()); // empty gives nothing
+        };
         let hit = |m: &BTreeMap<Unit, RoaringBitmap>| {
             let v: Vec<&Unit> = m
                 .par_iter()
-                .filter(|((_, t), bm)| ptypes.is_none_or(|p| p.contains(t)) && !bm.is_disjoint(q))
+                .filter(|((_, t), _)| ptypes.is_none_or(|p| p.contains(t)))
+                .filter(|(_, bm)| match (bm.min(), bm.max()) {
+                    (Some(lo), Some(hi)) => lo <= qhi && hi >= qlo, // overlapping
+                    _ => false,
+                })
+                .filter(|(_, bm)| !bm.is_disjoint(q))
                 .map(|(u, _)| u)
                 .collect();
             let mut out: BTreeMap<String, Vec<u32>> = BTreeMap::new();
